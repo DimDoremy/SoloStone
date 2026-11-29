@@ -132,8 +132,82 @@ internal static partial class NativeArena
         errorsBefore = errorSeq; Unavailable();
         Check(errorSeq == errorsBefore && DialogManager.Last.m_text.Contains("unavailable"), "unavailable is a notice");
         disabled = false;
+        RunFavoriteHeroSkinTests();
         ArenaServiceRegistry.Current = null; NativeUIProbe.Active = false;
-        Console.WriteLine("PASS Arena transport: deferred/scoped replies, ten send paths, 30 picks, no copy cap, errors, chest, claim, return");
+        Console.WriteLine("PASS Arena transport: deferred/scoped replies, ten send paths, 30 picks, no copy cap, errors, chest, claim, return, hero skins");
+    }
+
+    private static void RunFavoriteHeroSkinTests()
+    {
+        var stub = new ArenaStubService(_ => new[] { "CARD_A", "CARD_B", "CARD_C" });
+        ArenaServiceRegistry.Current = stub;
+        NativeUIProbe.Active = true;
+        DraftDisplay.Current = new DraftDisplay();
+        var received = new List<(int Id, object Payload)>();
+        Network.Receive = id => {
+            object value = null;
+            switch (id)
+            {
+                case 246: Network.BeginDraft begin = null; Check(!BeginReply(ref begin), "skin begin accessor"); value = begin; break;
+                case 248: Network.DraftChoicesAndContents contents = null; Check(!ContentsReply(ref contents), "skin contents accessor"); value = contents; break;
+                case 249: Network.DraftChosen chosen = null; Check(!ChoiceReply(ref chosen), "skin choice accessor"); value = chosen; break;
+                default: throw new Exception("unexpected skin reply " + id);
+            }
+            received.Add((id, value));
+        };
+        void Tick() { Time.frameCount++; Update(); }
+        var favorites = new Dictionary<string, string>(StringComparer.Ordinal) { ["HERO_01"] = "HERO_01a", ["HERO_08"] = "HERO_08a" };
+        try
+        {
+            ResolveDisplayHero = hero => {
+                Check(hero.StartsWith("HERO_", StringComparison.Ordinal), "DisplayHero must only receive hero ids, got: " + hero);
+                return favorites.TryGetValue(hero, out string skin) ? skin : hero;
+            };
+            BeginRequest(false); Tick();
+            var begin = (Network.BeginDraft)received.Last().Payload;
+            Check(begin.Heroes.Select(c => c.Name).SequenceEqual(new[] { "HERO_01a", "HERO_08a", "HERO_06" }),
+                "BeginDraft shows favorite hero skins while falling back to base hero when unfavorited");
+            Check(stub.View().HeroOffers.SequenceEqual(new[] { "HERO_01", "HERO_08", "HERO_06" }),
+                "service HeroOffers keep base hero ids");
+
+            ContentsRequest(false); Tick();
+            var heroOfferContents = (Network.DraftChoicesAndContents)received.Last().Payload;
+            Check(heroOfferContents.Choices.Select(c => c.CardDef.Name).SequenceEqual(new[] { "HERO_01a", "HERO_08a", "HERO_06" })
+                && heroOfferContents.Hero.Name == "" && heroOfferContents.HeroPower.Name == "",
+                "BuildContents hero choices show favorite hero skins");
+
+            ChoiceRequest(DeckId, 0, 2, 3, false, false, new List<int>()); Tick();
+            var heroChosen = (Network.DraftChosen)received.Last().Payload;
+            Check(heroChosen.ChosenCard.CardDef.Name == "HERO_08a"
+                && heroChosen.NextChoices.Select(c => c.CardDef.Name).SequenceEqual(new[] { "CARD_A", "CARD_B", "CARD_C" })
+                && stub.View().HeroCardId == "HERO_08",
+                "DraftChosen shows favorite skin for hero pick, raw card ids for next choices, and keeps base HeroCardId");
+
+            ChoiceRequest(DeckId, 1, 1, 1, false, false, new List<int>()); Tick();
+            var cardChosen = (Network.DraftChosen)received.Last().Payload;
+            Check(cardChosen.ChosenCard.CardDef.Name == "CARD_A", "card pick is never mapped through DisplayHero");
+
+            ContentsRequest(false); Tick();
+            var draftingContents = (Network.DraftChoicesAndContents)received.Last().Payload;
+            Check(draftingContents.Hero.Name == "HERO_08a" && draftingContents.HeroPower.Name == "POWER_HERO_08a"
+                && draftingContents.Choices.Select(c => c.CardDef.Name).SequenceEqual(new[] { "CARD_A", "CARD_B", "CARD_C" }),
+                "BuildContents shows favorite hero skin and its hero power during drafting");
+
+            GameUtils.HeroPowerForHero = hero => hero == "HERO_08a" ? null : "POWER_" + hero;
+            var fallbackNull = BuildContents(stub.View());
+            Check(fallbackNull.Hero.Name == "HERO_08a" && fallbackNull.HeroPower.Name == "POWER_HERO_08",
+                "BuildContents falls back to base hero power when skin lookup returns null");
+
+            GameUtils.HeroPowerForHero = hero => hero == "HERO_08a" ? "" : "POWER_" + hero;
+            var fallbackEmpty = BuildContents(stub.View());
+            Check(fallbackEmpty.Hero.Name == "HERO_08a" && fallbackEmpty.HeroPower.Name == "POWER_HERO_08",
+                "BuildContents falls back to base hero power when skin lookup returns empty");
+        }
+        finally
+        {
+            ResolveDisplayHero = null;
+            GameUtils.HeroPowerForHero = null;
+        }
     }
 }
 

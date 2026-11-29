@@ -11,6 +11,8 @@ internal static partial class NativeArena
     // Production derives this from the pending/last settled match record (plugin/arena/NativeArenaMatch.cs).
     internal static bool ArenaMatchOwned;
     private static bool OwnsArenaMatch() => ArenaMatchOwned;
+    internal static Func<string, string> ResolveDisplayHero;
+    private static string DisplayHero(string hero) => string.IsNullOrEmpty(hero) ? string.Empty : ResolveDisplayHero?.Invoke(hero) ?? hero;
     private static void Check(bool ok, string message) { if (!ok) throw new Exception("Arena: " + message); }
 }
 
@@ -47,8 +49,9 @@ internal sealed class DialogManager
 internal static class FairPackRules { internal static int NativeBoosterId(string type) => 1; }
 internal static class GameUtils
 {
+    internal static Func<string, string> HeroPowerForHero = null;
     internal static int TranslateCardIdToDbId(string id) => id[id.Length - 1];
-    internal static string GetHeroPowerCardIdFromHero(string hero) => "POWER_" + hero;
+    internal static string GetHeroPowerCardIdFromHero(string hero) => HeroPowerForHero != null ? HeroPowerForHero(hero) : "POWER_" + hero;
 }
 internal enum DeckType { NORMAL_DECK, DRAFT_DECK }
 internal sealed class CollectionDeck { internal enum ChangeSource { Arena } internal long ID; internal DeckType Type; }

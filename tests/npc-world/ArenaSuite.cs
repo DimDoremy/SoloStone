@@ -26,6 +26,7 @@ internal static class ArenaSuite
         Pools(rankedWorld, casualWorld, world, ranked, merged, casual);
         var matchmaker = new ArenaMatchmaker(world, arena, null, SyntheticNpcWorld.StubProfile);
         Queue(world, arena, matchmaker);
+        HeroSkins(world, arena, cosmetics);
         ReplyTable(arena, matchmaker);
         Console.WriteLine("arena suite passed");
     }
@@ -272,5 +273,111 @@ internal static class ArenaSuite
         int early = easy.RatingPosition(matchmaker.Rules.NpcTargetFor(0)), late = easy.RatingPosition(matchmaker.Rules.NpcTargetFor(11));
         Program.Require(easy.BoostAt(early).MistakeScale > easy.BoostAt(late).MistakeScale, "Easy's boost fades as the run's wins climb");
         Program.Require(medium.BoostAt(medium.RatingPosition(matchmaker.Rules.NpcTargetFor(11))).MistakeScale == 1, "Medium deep in a run plays at the NPC's own tier");
+    }
+
+    // Arena opponent hero skins: skinned NPCs get a valid curated skin even when drafting an off-class Arena deck,
+    // consistently across runs and Easy/Medium/Hard; base-hero NPCs stay unskinned; NpcWorld ladder skins stay untouched.
+    private static void HeroSkins(NpcWorld world, ArenaDeckCatalog arena, NpcCosmeticPool cosmetics)
+    {
+        var ladderSnapshot = world.All.ToDictionary(n => n.Id, n => n.HeroSkins.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => p.Key + "=" + p.Value).ToArray(), StringComparer.Ordinal);
+        var defaultMm = new ArenaMatchmaker(world, arena);
+        var explicitMm = new ArenaMatchmaker(world, arena, null, NpcEncounterProfiles.Build);
+        var seen = new Dictionary<string, (string Skin, string Power)>(StringComparer.Ordinal);
+        int offClassSkinned = 0, onClassSkinned = 0, baseHeroCount = 0;
+
+        foreach (var level in new NpcDifficultyLevel[] { null, NpcDifficulties.Hard, NpcDifficulties.Medium, NpcDifficulties.Easy })
+        {
+            for (int i = 0; i < 150; i++)
+            {
+                int wins = (i % 3) * 5;
+                var req = new ArenaRequest(60000 + i, wins, wins, 0, null, null, level);
+                var e = defaultMm.Choose(req);
+                var e2 = explicitMm.Choose(req);
+                Program.Require(e.Profile != null && e.Profile.HeroSkin == e2.Profile.HeroSkin && e.Profile.HeroSkinPower == e2.Profile.HeroSkinPower,
+                    "default and explicit NpcEncounterProfiles.Build produce identical Arena skins");
+
+                bool isSkinned = e.Npc.HeroSkins.Values.Any(s => !string.IsNullOrEmpty(s));
+                if (!isSkinned)
+                {
+                    baseHeroCount++;
+                    Program.Require(e.Profile.HeroSkin == null && e.Profile.HeroSkinPower == null,
+                        "base-hero NPC stays unskinned in Arena: " + e.Npc.Id);
+                    continue;
+                }
+
+                string expectedLadderSkin;
+                if (e.Npc.HeroSkins.TryGetValue(e.Deck.Hero, out expectedLadderSkin) && !string.IsNullOrEmpty(expectedLadderSkin))
+                {
+                    onClassSkinned++;
+                    Program.Require(e.Profile.HeroSkin == expectedLadderSkin,
+                        "on-class Arena deck keeps the NPC's ladder skin: " + e.Npc.Id + " " + e.Deck.Hero);
+                    string expectedLadderPower;
+                    e.Npc.HeroSkinPowers.TryGetValue(expectedLadderSkin, out expectedLadderPower);
+                    Program.Require(e.Profile.HeroSkinPower == expectedLadderPower,
+                        "on-class Arena deck keeps the NPC's ladder skin hero power: " + e.Npc.Id);
+                }
+                else
+                {
+                    offClassSkinned++;
+                    var curated = cosmetics.HeroSkinsByHero[e.Deck.Hero];
+                    Program.Require(!string.IsNullOrEmpty(e.Profile.HeroSkin) && curated.Contains(e.Profile.HeroSkin),
+                        "skinned NPC gets a valid curated off-class Arena skin: " + e.Npc.Id + " " + e.Deck.Hero + " -> " + e.Profile.HeroSkin);
+                    string expectedPower;
+                    cosmetics.HeroSkinPowers.TryGetValue(e.Profile.HeroSkin, out expectedPower);
+                    Program.Require(e.Profile.HeroSkinPower == expectedPower,
+                        "off-class Arena skin carries its curated hero power override: " + e.Profile.HeroSkin);
+                }
+
+                string key = e.Npc.Id + ":" + e.Deck.Hero;
+                (string Skin, string Power) prior;
+                if (seen.TryGetValue(key, out prior))
+                    Program.Require(prior.Skin == e.Profile.HeroSkin && prior.Power == e.Profile.HeroSkinPower,
+                        "same (npc, hero) keeps the same Arena skin across runs and difficulties: " + key);
+                else
+                    seen[key] = (e.Profile.HeroSkin, e.Profile.HeroSkinPower);
+            }
+        }
+        Program.Require(offClassSkinned >= 100 && onClassSkinned > 0 && baseHeroCount > 0,
+            "sampled off-class (" + offClassSkinned + "), on-class (" + onClassSkinned + "), and base-hero (" + baseHeroCount + ") Arena encounters");
+
+        // Targeted same-(npc, deck) check across Hard, Medium and Easy, including a heroSkinPower override.
+        var warriorDecks = arena.Decks.Where(d => d.Hero == "HERO_01").Take(ArenaDeckCatalog.BucketCount).ToList();
+        var warriorCatalog = new ArenaDeckCatalog(
+            new NpcDeckLibrary(arena.Library.Schema, arena.Library.LibraryVersion, arena.Library.ActiveMeta, warriorDecks),
+            warriorDecks.ToDictionary(d => d.Id, d => arena.Quality[d.Id], StringComparer.Ordinal));
+        var skinnedNonWarrior = world.All.First(n => n.HeroSkins.Count > 0 && !n.HeroSkins.ContainsKey("HERO_01"));
+        var baseNpc = world.All.First(n => n.HeroSkins.Count == 0);
+        var powerCosmetics = new NpcCosmeticPool(
+            new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal) { ["HERO_01"] = new[] { "HERO_01c" } },
+            new Dictionary<string, string>(StringComparer.Ordinal) { ["HERO_01c"] = "CS2_102_H3" },
+            cosmetics.CardBacks);
+        var powerWorld = new NpcWorld(world.WorldVersion, world.WorldSeed,
+            new NpcWorldCatalogs(world.Catalogs.Decks, world.Catalogs.Skills, world.Catalogs.Personalities, world.Catalogs.Notables, world.Catalogs.Names, powerCosmetics),
+            new[] { skinnedNonWarrior });
+        var powerMm = new ArenaMatchmaker(powerWorld, warriorCatalog);
+        var hardE = powerMm.Choose(new ArenaRequest(999, 0, 0, 0, null, null, NpcDifficulties.Hard));
+        var medE = powerMm.Choose(new ArenaRequest(999, 0, 0, 0, null, null, NpcDifficulties.Medium));
+        var easyE = powerMm.Choose(new ArenaRequest(999, 0, 0, 0, null, null, NpcDifficulties.Easy));
+        Program.Require(hardE.Profile.HeroSkin == "HERO_01c" && hardE.Profile.HeroSkinPower == "CS2_102_H3"
+            && medE.Profile.HeroSkin == "HERO_01c" && medE.Profile.HeroSkinPower == "CS2_102_H3"
+            && easyE.Profile.HeroSkin == "HERO_01c" && easyE.Profile.HeroSkinPower == "CS2_102_H3"
+            && medE.Difficulty == NpcDifficulties.MediumId && easyE.Difficulty == NpcDifficulties.EasyId,
+            "same skinned NPC keeps off-class Arena skin and hero power across Hard, Medium and Easy");
+
+        var baseWorld = new NpcWorld(world.WorldVersion, world.WorldSeed, powerWorld.Catalogs, new[] { baseNpc });
+        var baseMm = new ArenaMatchmaker(baseWorld, warriorCatalog);
+        foreach (var level in new[] { NpcDifficulties.Hard, NpcDifficulties.Medium, NpcDifficulties.Easy })
+        {
+            var be = baseMm.Choose(new ArenaRequest(999, 0, 0, 0, null, null, level));
+            Program.Require(be.Profile.HeroSkin == null && be.Profile.HeroSkinPower == null,
+                "base-hero NPC stays unskinned on " + level.Id);
+        }
+
+        // NpcWorld ladder HeroSkins remain completely unchanged.
+        foreach (var npc in world.All)
+        {
+            var after = npc.HeroSkins.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => p.Key + "=" + p.Value).ToArray();
+            Program.Require(ladderSnapshot[npc.Id].SequenceEqual(after), "NpcWorld ladder HeroSkins unchanged for " + npc.Id);
+        }
     }
 }

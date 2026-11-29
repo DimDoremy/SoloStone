@@ -143,6 +143,7 @@ public sealed class ArenaQueueRules
 public sealed class ArenaMatchmaker
 {
     private const long ArenaTag = 0x41524e41;   // "ARNA"
+    private const long SkinTag = 0x41534b4e;    // "ASKN"
     private const int StreamBucket = 1, StreamDeck = 2, StreamNpc = 3, StreamMatch = 4;
     public NpcWorld World { get; }
     public ArenaDeckCatalog Catalog { get; }
@@ -230,11 +231,37 @@ public sealed class ArenaMatchmaker
         var personality = World.Catalogs.Personalities.Find(chosen.PersonalityId);
         if (skill == null || personality == null)
             throw new InvalidOperationException("NPC " + chosen.Id + " references an unknown skill or personality.");
-        var profile = buildProfile(chosen, deck, personality, skill);
+        var profile = BuildArenaProfile(chosen, deck, personality, skill);
         int matchSeed = StableSeed.Derive(seed, StreamMatch) & int.MaxValue;
         var encounter = new NpcEncounter(chosen, deck, skill, personality, profile, chosen.HomeRating, matchSeed, "arena");
         // Drafted decks have no Core step: Easy/Medium shape only the NPC's play (NpcDifficultyShaper.Shape returns Hard untouched).
         int position = request.Shifted ? request.Difficulty.RatingPosition(hardTarget) : 0;
-        return NpcDifficultyShaper.Shape(encounter, request.Difficulty, position, World, buildProfile);
+        return NpcDifficultyShaper.Shape(encounter, request.Difficulty, position, World, BuildArenaProfile);
+    }
+
+    private static int Hash(string text)
+    {
+        unchecked { uint h = 2166136261; foreach (char c in text) h = (h ^ c) * 16777619; return (int)h; }
+    }
+
+    // Skinned NPCs only have hero skins pre-generated for their ladder pool's 1-2 classes (NpcPopulation), so an off-class
+    // Arena draft would otherwise fall back to the base hero. Deterministically pick a curated skin for (npc, hero) here
+    // without touching NpcPopulation or any ladder world golden.
+    private NpcProfile BuildArenaProfile(NpcIdentity npc, NpcDeckEntry deck, PersonalityArchetype personality, SkillProfile skill)
+    {
+        var profile = buildProfile(npc, deck, personality, skill);
+        if (profile == null || !string.IsNullOrEmpty(profile.HeroSkin) || string.IsNullOrEmpty(deck.Hero)
+            || npc.HeroSkins.ContainsKey(deck.Hero) || !npc.HeroSkins.Values.Any(s => !string.IsNullOrEmpty(s)))
+            return profile;
+        var cosmetics = World.Catalogs.Cosmetics;
+        IReadOnlyList<string> options;
+        if (cosmetics?.HeroSkinsByHero == null || !cosmetics.HeroSkinsByHero.TryGetValue(deck.Hero, out options) || options == null || options.Count == 0)
+            return profile;
+        int skinSeed = StableSeed.Derive(World.WorldSeed, SkinTag, Hash(npc.Id ?? ""), Hash(deck.Hero));
+        string skin = options[StableSeed.Index(skinSeed, options.Count)];
+        string power = null;
+        if (cosmetics.HeroSkinPowers != null) cosmetics.HeroSkinPowers.TryGetValue(skin, out power);
+        return new NpcProfile(profile.Id, profile.Version, profile.DisplayName, profile.DeckId, skin,
+            profile.CardBack, profile.Personality, profile.Budget, profile.PlanId, power, profile.Fixes);
     }
 }

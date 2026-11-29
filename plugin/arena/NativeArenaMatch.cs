@@ -9,4 +9,15 @@ internal static partial class NativeArena
         if (profile.HasPendingMatch) return ArenaRules.IsArena(profile.PendingMode);
         return SceneMgr.IsInitialized() && SceneMgr.Get().GetMode() == SceneMgr.Mode.GAMEPLAY && ArenaRules.IsArena(profile.LastSettledMode);
     }
+
+    // Presentation only: show the player's favorite hero skin on the Arena draft screen when the client defines it
+    // (and its hero power), while ArenaRun / ArenaService keep the base HERO_01..HERO_11 class id.
+    private static string DisplayHero(string baseHero)
+    {
+        if (string.IsNullOrEmpty(baseHero)) return string.Empty;
+        string skin = LocalLadder.Profile?.DeckHero(null, baseHero) ?? baseHero;
+        if (skin == baseHero) return baseHero;
+        return DefLoader.Get()?.GetEntityDef(skin) != null
+            && !string.IsNullOrEmpty(GameUtils.GetHeroPowerCardIdFromHero(skin)) ? skin : baseHero;
+    }
 }

@@ -110,8 +110,40 @@ internal static partial class NativeArena
         BeginRequest(false); Tick();
         Check(service.View().Phase == ArenaPhase.ChoosingHero && profile.Gold == gold - service.View().EntryCost, "a new run can begin after the claim");
 
+        // Favorite hero skins appear on the Arena draft screen while ArenaRun.Hero keeps the base HERO_01..HERO_11 class id.
+        var skinView = service.View();
+        string baseHero = skinView.HeroOffers[0];
+        var skinProduct = LocalShop.Default.Products.First(p => p.HeroSkin != null && p.Class == baseHero && p.HeroSkin != baseHero);
+        string favoriteSkin = skinProduct.HeroSkin;
+        int skinPrice = profile.PurchasePrice(skinProduct.Id);
+        profile.CommitChange(next => { next.GoldBalance += skinPrice; return true; });
+        profile.Purchase(skinProduct.Id, 1, skinPrice, "arena-skin-test");
+        profile.SetFavoriteHeroSkin(baseHero, favoriteSkin);
+        try
+        {
+            ResolveDisplayHero = h => {
+                Check(h.StartsWith("HERO_", StringComparison.Ordinal), "DisplayHero must only receive hero ids, got: " + h);
+                return profile.DeckHero(null, h);
+            };
+            ContentsRequest(false); Tick();
+            var offerContents = (Network.DraftChoicesAndContents)received.Last().Payload;
+            Check(offerContents.Choices[0].CardDef.Name == favoriteSkin
+                && offerContents.Choices.Skip(1).Select(c => c.CardDef.Name).SequenceEqual(skinView.HeroOffers.Skip(1)),
+                "real service ChoosingHero contents show the player's favorite skin for offered classes");
+            ChoiceRequest(DeckId, 0, 1, 1, false, false, new List<int>()); Tick();
+            var pickReply = (Network.DraftChosen)received.Last().Payload;
+            Check(pickReply.ChosenCard.CardDef.Name == favoriteSkin && profile.ArenaRun.Hero == baseHero,
+                "real service DraftChosen shows favorite skin while ArenaRun.Hero stays the base hero");
+            ContentsRequest(false); Tick();
+            var draftContents = (Network.DraftChoicesAndContents)received.Last().Payload;
+            Check(draftContents.Hero.Name == favoriteSkin && draftContents.HeroPower.Name == "POWER_" + favoriteSkin
+                && profile.ArenaRun.Hero == baseHero,
+                "real service BuildContents shows favorite skin and hero power while ArenaRun.Hero stays the base hero");
+        }
+        finally { ResolveDisplayHero = null; }
+
         ArenaServiceRegistry.Current = null; NativeUIProbe.Active = false;
-        Console.WriteLine("PASS Arena transport over the real service: begin, hero, 30 picks, retire, ack, refusals");
+        Console.WriteLine("PASS Arena transport over the real service: begin, hero, 30 picks, retire, ack, refusals, favorite hero skins");
     }
 }
 }
