@@ -466,7 +466,8 @@ internal static class NativeRewardUI
         return result;
     }
 
-    private static bool BoosterActorAvailable(int boosterId)
+    // Also the "is this booster displayable" check for the run modes' reward batch (NativeRunModes.BoosterId).
+    internal static bool BoosterActorAvailable(int boosterId)
     {
         var booster = GameDbf.Booster.GetRecord(boosterId);
         object loader = NativeUIProbe.RewardAssetLoader ?? throw new InvalidOperationException("Native asset loader is unavailable.");

@@ -45,7 +45,7 @@ internal static class Program
     private static int Main(string[] args)
     {
         NpcWorldJson.Parser = text => MiniJSON.Json.Deserialize(text);
-        ShippedDefinitions();
+        RewardTable(ShippedDefinitions());
         FixtureRules();
         ClassPoolBundles();
         SaveDataProjection();
@@ -55,14 +55,18 @@ internal static class Program
         return 0;
     }
 
-    private static void ShippedDefinitions()
+    private static List<RunDefinition> ShippedDefinitions()
     {
         string folder = Path.Combine(AppContext.BaseDirectory, "data", "runs");
-        var files = Directory.GetFiles(folder, "*.json").OrderBy(f => f, StringComparer.Ordinal).ToList();
+        // data/runs also holds the run reward table (rewards-v1.json, checked by RewardTable below): it is not a definition.
+        var files = Directory.GetFiles(folder, "*.json").Where(f => Path.GetFileName(f) != "rewards-v1.json")
+            .OrderBy(f => f, StringComparer.Ordinal).ToList();
         Check(files.Count > 0, "data/runs has run definitions");
+        var definitions = new List<RunDefinition>();
         foreach (string file in files)
         {
             RunDefinition definition = RunDefinition.Parse(File.ReadAllText(file));
+            definitions.Add(definition);
             Check(Path.GetFileName(file) == definition.Id + "-v" + definition.Version + ".json", file + ": file name is <id>-v<version>.json");
 
             var ids = definition.Classes.SelectMany(c => c.Deck)
@@ -184,6 +188,7 @@ internal static class Program
             }
             Check(devRun.Status == RunStatus.Active && devRun.BossesDefeated == 3, "an incomplete run keeps going in developer builds");
         }
+        return definitions;
     }
 
     private static string Describe(RunState s) =>
@@ -404,6 +409,48 @@ internal static class Program
             Check(Write(101, badIndex).Kind == RunWriteKind.Ignore && Write(102, badIndex).Kind == RunWriteKind.Ignore,
                 "loot and treasure indices outside int range are ignored");
         Check(Write(101, 0).Kind == RunWriteKind.Ignore && Write(236, 5).Kind == RunWriteKind.Ignore, "anything else is not a run operation");
+    }
+
+    // The end-of-run reward table (data/runs/rewards-v1.json, issue #27): the shipped curve itself, and the parser's
+    // rejection of a table that could farm a boss-less run or drift out of order. The payout contract runs too (RunCatalog
+    // checks it at load in the plugin): every shipped round has a row, and no row — scaled by any pace a save can carry —
+    // pays over what a receipt can hold.
+    private static void RewardTable(IReadOnlyList<RunDefinition> shipped)
+    {
+        RunRewardTable table = RunRewardTable.Parse(Read("data", "runs", "rewards-v1.json"));
+        Check(RunRewardTable.Rewards(1).Version == 1, "rewards: the embedded table loads as version 1");
+        Check(table.MaxBosses == 8, "rewards: a row per boss 0..8");
+        table.Pay(0, out int zeroGold, out int zeroDust, out int zeroPacks);
+        Check(zeroGold == 0 && zeroDust == 0 && zeroPacks == 0, "rewards: a run that defeated no boss pays nothing");
+        // The shipped curve (issue #27): gold/dust strictly rise per boss, packs never fall, a full clear pays 350/160/3.
+        int gold = 0, dust = 0, packs = 0;
+        for (int bosses = 1; bosses <= 8; bosses++)
+        {
+            table.Pay(bosses, out int rowGold, out int rowDust, out int rowPacks);
+            Check(rowGold > gold && rowDust > dust && rowPacks >= packs, "rewards: row " + bosses + " rises over row " + (bosses - 1));
+            gold = rowGold; dust = rowDust; packs = rowPacks;
+        }
+        Check(gold == 350 && dust == 160 && packs == 3, "rewards: a full clear pays 350 gold, 160 dust, 3 packs");
+        Throws<InvalidOperationException>(() => RunRewardTable.Rewards(2), "rewards: an unknown table version");
+        Throws<InvalidOperationException>(() => table.Pay(9, out _, out _, out _), "rewards: no row past the last boss");
+        string json = Read("data", "runs", "rewards-v1.json");
+        void Rejects(string from, string to, string why)
+        {
+            Check(json.Contains(from), "rewards case applies: " + why);
+            Throws<InvalidDataException>(() => RunRewardTable.Parse(json.Replace(from, to)), why);
+        }
+        Rejects("\"version\": 1", "\"version\": 2", "an unknown version");
+        Rejects("{\"bosses\": 0, \"gold\": 0, \"dust\": 0, \"packs\": 0}", "{\"bosses\": 0, \"gold\": 5, \"dust\": 0, \"packs\": 0}", "a paying zero row");
+        Rejects("{\"bosses\": 2, \"gold\": 45", "{\"bosses\": 3, \"gold\": 45", "rows out of order");
+        Rejects("{\"bosses\": 1, \"gold\": 20", "{\"bosses\": 1, \"gold\": -20", "a negative amount");
+        Rejects("{\"bosses\": 1, \"gold\": 20, \"dust\": 10, \"packs\": 0}", "{\"bosses\": 1, \"gold\": 20, \"dust\": 10}", "a missing field");
+        Rejects("\"rewards\": [", "\"rewards\": [1, ", "a row that is not an object");
+        Throws<InvalidDataException>(() => RunRewardTable.Parse("{\"version\": 1, \"rewards\": []}"), "rewards: a table with no paying row");
+        table.CheckPayoutBounds(GrindTiers.All, RunRewardTable.MaximumRowAmount);
+        foreach (RunDefinition definition in shipped) table.CheckCoverage(definition.Rounds.Count);
+        Throws<InvalidDataException>(() => table.CheckCoverage(table.MaxBosses + 1), "rewards: a shipped round past the table's rows");
+        Throws<InvalidDataException>(() => RunRewardTable.Parse(json.Replace("\"gold\": 350", "\"gold\": 10000000"))
+            .CheckPayoutBounds(GrindTiers.All, RunRewardTable.MaximumRowAmount), "rewards: a row no receipt could hold at the fastest pace");
     }
 
     // A class-pool bucket (Dungeon Run's Unique bundles): three different cards from its list and the class's cards, none of

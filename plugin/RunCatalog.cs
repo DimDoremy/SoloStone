@@ -37,6 +37,12 @@ internal static class RunCatalog
                 definitions.Add(definition);
             }
         }
+        // The reward table loads with the definitions it pays (#27): every shipped round has a row, and no row — paid under
+        // any pace a save can carry — exceeds the receipt amount cap a paid receipt must fit (LocalProfile's validation).
+        RunRewardTable rewards = RunRewardTable.Rewards();
+        rewards.CheckPayoutBounds(GrindTiers.All, LocalProfile.MaximumRunRewardAmount);
+        foreach (RunDefinition definition in definitions)
+            rewards.CheckCoverage(definition.Rounds.Count);
         return definitions;
     }
 }

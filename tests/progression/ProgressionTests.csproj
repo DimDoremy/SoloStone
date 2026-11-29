@@ -45,6 +45,7 @@
     <Compile Include="../../plugin/Npc/EncounterSpec.cs" Link="EncounterSpec.cs" />
     <Compile Include="../../plugin/Npc/World/NpcWorldJson.cs" Link="NpcWorldJson.cs" />
     <None Include="../runs/fixtures/complete-run.json" Link="runs/complete-run.json" CopyToOutputDirectory="PreserveNewest" />
+    <EmbeddedResource Include="../../data/runs/rewards-v1.json" LogicalName="SoloStone.RunRewards.rewards-v1.json" />
   </ItemGroup>
 
   <ItemGroup>

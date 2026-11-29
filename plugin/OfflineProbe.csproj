@@ -104,7 +104,10 @@
   <ItemGroup>
     <EmbeddedResource Condition="'$(EngineSource)' != 'true'" Include="../engine/SabberStoneCore/resources/Data/OfflinePoolCatalog.xml" LogicalName="SoloStone.Npc.OfflinePoolCatalog.xml" />
     <EmbeddedResource Include="../data/npc/decks-v1.json" LogicalName="SoloStone.Npc.decks-v1.json" />
-    <EmbeddedResource Include="../data/runs/*.json" LogicalName="SoloStone.Runs.%(Filename)%(Extension)" />
+    <!-- Run definitions (RunCatalog scans the SoloStone.Runs.* prefix); the reward table is not a definition, so it embeds
+         under its own SoloStone.RunRewards.* name (RunRewardTable). -->
+    <EmbeddedResource Include="../data/runs/*.json" Exclude="../data/runs/rewards-v1.json" LogicalName="SoloStone.Runs.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../data/runs/rewards-v1.json" LogicalName="SoloStone.RunRewards.rewards-v1.json" />
     <EmbeddedResource Include="../data/npc/casual-decks-v1.json" LogicalName="SoloStone.Npc.casual-decks-v1.json" />
     <EmbeddedResource Include="../data/npc/arena-decks-v1.json" LogicalName="SoloStone.Npc.arena-decks-v1.json" />
     <EmbeddedResource Include="../data/npc/skills-v1.json" LogicalName="SoloStone.Npc.skills-v1.json" />

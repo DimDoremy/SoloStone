@@ -382,9 +382,9 @@ public sealed class LocalProfileData
 }
 
 // One run mode on this save (plugin/Runs; operations in LocalProfileRuns.cs): its run, in progress or the last one played,
-// whether a boss fight is under way, the per-class tallies and the client's own flags for the mode. Run fights never
-// become Matches rows and never move gold, dust, XP, ladder, quests, achievements or rewards (retail Dungeon Run paid
-// none either).
+// whether a boss fight is under way, the per-class tallies, the end-of-run reward receipts (#27) and the client's own
+// flags for the mode. Run fights never become Matches rows and never move XP, ladder, quests or achievements; a run's
+// reward is paid once, at its end, through its receipt.
 public sealed class LocalRunSlot
 {
     public string Definition;
@@ -395,12 +395,38 @@ public sealed class LocalRunSlot
     public bool ShouldSerializeFightId() => FightId != null;
     public List<LocalRunClassWins> Wins = new List<LocalRunClassWins>();
     public List<LocalRunFlag> ClientFlags = new List<LocalRunFlag>();
+    // End-of-run rewards this mode paid (#27): one immutable receipt per finished run that defeated at least one boss,
+    // oldest first, bounded like the Arena audit receipts. Amounts are history (the table and the pace of their day).
+    // Shown=false until the client has presented the receipt (NativeRunModes); presentation never grants anything.
+    public List<LocalRunRewardReceipt> RunRewards = new List<LocalRunRewardReceipt>();
+    public bool ShouldSerializeRunRewards() => RunRewards != null && RunRewards.Count != 0;
     // Card backs the mode granted (Dungeon Run: Candle King, for a run won with every class), also in OwnedCardBacks; the
     // ownership ledger counts them as earned. UnshownCardBacks: granted but not yet presented in the client.
     public List<int> CardBacks = new List<int>();
     public bool ShouldSerializeCardBacks() => CardBacks != null && CardBacks.Count != 0;
     public List<int> UnshownCardBacks = new List<int>();
     public bool ShouldSerializeUnshownCardBacks() => UnshownCardBacks != null && UnshownCardBacks.Count != 0;
+}
+
+// What one finished run paid (#27): the row of the run reward table (data/runs/rewards-v1.json) its bosses defeated chose,
+// with the profile's grind tier of the day scaling gold and dust (the receipt keeps the tier it was paid under, so a later
+// pace change never rewrites it). Immutable history like ArenaReward: validation checks shape and bounds only — the table,
+// card pool and paces of today are never recomputed over a paid receipt.
+public sealed class LocalRunRewardReceipt
+{
+    public string Id;
+    public string Definition;
+    public string Class;
+    public string Status;   // the run's terminal status: Won, Lost or Retired
+    public int BossesDefeated;
+    public int TableVersion;
+    public string GrindTier;
+    public bool ShouldSerializeGrindTier() => GrindTier != null;
+    public int Gold;
+    public int Dust;
+    public List<string> PackTypes = new List<string>();
+    public bool Shown;
+    public bool ShouldSerializeShown() => Shown;
 }
 
 public sealed class LocalRunClassWins
@@ -2221,6 +2247,16 @@ public sealed partial class LocalProfile : IDisposable
     private static bool RunFightUnderway(LocalProfileData profile) => profile.Runs != null && profile.Runs.Any(slot => slot?.FightId != null);
 
     private static readonly string[] RunStatuses = { "Active", "Won", "Lost", "Retired" };
+    private static readonly string[] RunTerminalStatuses = { "Won", "Lost", "Retired" };
+
+    // Run reward receipt bounds. The history cap bounds presented receipts: an unshown one is not trimmed while a shown one
+    // can go instead (its popup is still owed), so a save may hold the cap of shown receipts plus at most the cap again
+    // waiting unshown; past that the oldest unshown one is trimmed too (its grant is already credited), so a paying run's
+    // save can never fail the total bound. The amount cap is also RunRewardTable's payout bound (its rows, pace-scaled,
+    // must stay within it or the receipt a run was paid could not load back); RunRewardTable cannot reference it (suites
+    // compile it without this file), so a check pins the two together (RunProfileChecks).
+    internal const int MaximumRunRewardReceipts = 20;
+    internal const int MaximumRunRewardAmount = 10000000;
 
     // Shape only; what a run's ids mean is checked against its run definition when the plugin loads it (LocalProfileRuns.cs).
     private static void ValidateRuns(LocalProfileData profile)
@@ -2243,6 +2279,24 @@ public sealed partial class LocalProfile : IDisposable
                 && slot.CardBacks.Distinct().Count() == slot.CardBacks.Count && slot.UnshownCardBacks.Distinct().Count() == slot.UnshownCardBacks.Count
                 && slot.UnshownCardBacks.All(slot.CardBacks.Contains) && (slot.CardBacks.Count == 0 || slot.Wins.Any(w => w.Runs > 0))
                 && slot.CardBacks.All(profile.OwnedCardBacks.Contains), slot.Definition + " card backs");
+            // Paid run rewards are receipts, like the Arena ones: shape and bounds only. Amounts, pack types, table version
+            // and pace are the history of their day, so a retuned table, a changed pool or a changed pace never makes a
+            // finished run's receipt unloadable. A receipt needs at least one boss defeated (a boss-less run pays nothing).
+            // The cap bounds shown history (an unshown receipt waits for its popup even past it), so the total has room for
+            // the cap again of unshown ones — and no more (a flooded history is refused; the plugin trims the oldest unshown
+            // one before its own writes can reach that refusal).
+            Require(slot.RunRewards != null && slot.RunRewards.Count <= 2 * LocalProfile.MaximumRunRewardReceipts
+                && slot.RunRewards.Count(receipt => receipt.Shown) <= LocalProfile.MaximumRunRewardReceipts
+                && slot.RunRewards.All(r => r != null)
+                && slot.RunRewards.Select(r => r.Id).Distinct(StringComparer.Ordinal).Count() == slot.RunRewards.Count, slot.Definition + " run reward receipts");
+            foreach (var receipt in slot.RunRewards)
+                Require(Guid.TryParseExact(receipt.Id, "D", out _) && receipt.Definition == slot.Definition
+                    && ValidName(receipt.Class, 32) && RunTerminalStatuses.Contains(receipt.Status)
+                    && receipt.BossesDefeated >= 1 && receipt.BossesDefeated <= 99 && receipt.TableVersion > 0
+                    && GrindTiers.IsKnown(receipt.GrindTier)
+                    && receipt.Gold >= 0 && receipt.Dust >= 0 && receipt.Gold <= LocalProfile.MaximumRunRewardAmount && receipt.Dust <= LocalProfile.MaximumRunRewardAmount
+                    && receipt.PackTypes != null && receipt.PackTypes.Count <= 16
+                    && receipt.PackTypes.All(pack => !string.IsNullOrEmpty(pack) && pack.Length <= 64), slot.Definition + " run reward receipt");
             var run = slot.Run;
             Require(slot.FightId == null || (ValidName(slot.FightId, 64) && run != null && run.Status == "Active" && run.Offer == null),
                 slot.Definition + " fight marker without an active run between rewards");
@@ -2772,7 +2826,13 @@ public sealed partial class LocalProfile : IDisposable
         Definition = slot.Definition, Run = Copy(slot.Run), FightId = slot.FightId,
         Wins = (slot.Wins ?? new List<LocalRunClassWins>()).Select(w => w == null ? null : new LocalRunClassWins { Class = w.Class, Bosses = w.Bosses, Runs = w.Runs }).ToList(),
         ClientFlags = (slot.ClientFlags ?? new List<LocalRunFlag>()).Select(f => f == null ? null : new LocalRunFlag { Subkey = f.Subkey, Values = f.Values?.ToList() }).ToList(),
+        RunRewards = (slot.RunRewards ?? new List<LocalRunRewardReceipt>()).Select(Copy).ToList(),
         CardBacks = slot.CardBacks?.ToList(), UnshownCardBacks = slot.UnshownCardBacks?.ToList()
+    };
+    private static LocalRunRewardReceipt Copy(LocalRunRewardReceipt receipt) => receipt == null ? null : new LocalRunRewardReceipt {
+        Id = receipt.Id, Definition = receipt.Definition, Class = receipt.Class, Status = receipt.Status,
+        BossesDefeated = receipt.BossesDefeated, TableVersion = receipt.TableVersion, GrindTier = receipt.GrindTier,
+        Gold = receipt.Gold, Dust = receipt.Dust, PackTypes = receipt.PackTypes?.ToList(), Shown = receipt.Shown
     };
     private static LocalRunRecord Copy(LocalRunRecord run) => run == null ? null : new LocalRunRecord {
         DefinitionVersion = run.DefinitionVersion, Class = run.Class, Hero = run.Hero, Seed = run.Seed, Step = run.Step, Status = run.Status,

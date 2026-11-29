@@ -10,10 +10,12 @@ public sealed class LocalRunFight
 }
 
 // Run modes on the save (plugin/Runs drives the rules; LocalProfile.cs stores LocalRunSlot). Each operation is one commit:
-// the run, the fight marker and the class tallies move together or not at all. None of them touches the economy.
-// Plugin-only half, like LocalProfileNpcWorld.cs: the test projects that link LocalProfile.cs do not compile plugin/Runs.
+// the run, the fight marker, the class tallies and the run's end-of-run reward move together or not at all; run fights
+// never touch the match ledger, XP, ladder, quests or achievements. Plugin-only half, like LocalProfileNpcWorld.cs: the
+// test projects that link LocalProfile.cs do not compile plugin/Runs.
 public sealed partial class LocalProfile
 {
+
     // The stored run of this mode, when it belongs to this definition (same version, every boss and the class still in
     // it); else null. A run saved by an older definition cannot be continued.
     internal RunState RunOf(RunDefinition definition)
@@ -61,7 +63,8 @@ public sealed partial class LocalProfile
     });
 
     // The fight's result: the run moves on (or ends), the marker clears and a win counts for the run's class. A won run
-    // that completes the mode's every-class set grants its card backs (owned at once, presented later in the client).
+    // that completes the mode's every-class set grants its card backs (owned at once, presented later in the client). A run
+    // that ends here with at least one boss defeated pays its end-of-run reward in this same commit.
     internal RunState ResolveRunFight(RunEngine engine, string fightId, RunFightResult result, IReadOnlyList<string> deckAdditions = null) => CommitChange(next =>
     {
         LocalRunSlot slot = Slot(next, engine.Definition.Id, false);
@@ -85,23 +88,84 @@ public sealed partial class LocalProfile
         }
         slot.FightId = null;
         slot.Run = ToRecord(state);
+        if (state.Status != RunStatus.Active) PayRunReward(next, slot, state, engine.Definition);
         return state;
     });
 
     internal RunState ChooseRunReward(RunEngine engine, int index) => ChangeRun(engine, state => engine.Choose(state, index));
-    internal RunState RetireRun(RunEngine engine) => ChangeRun(engine, engine.Retire);
+    internal RunState RetireRun(RunEngine engine) => ChangeRun(engine, engine.Retire, true);
     internal RunState MarkRunEndSeen(RunEngine engine) => ChangeRun(engine, engine.MarkRunEndSeen);
 
     // Card backs the mode granted that the client has not presented yet.
     internal IReadOnlyList<int> UnshownRunCardBacks(RunDefinition definition) =>
         data.Runs?.FirstOrDefault(s => s.Definition == definition.Id)?.UnshownCardBacks.ToList() ?? new List<int>();
 
-    internal void MarkRunCardBacksShown(RunDefinition definition) => CommitChange(next =>
+    internal void MarkRunCardBacksShown(RunDefinition definition, IEnumerable<int> shownBacks) => CommitChange(next =>
     {
         LocalRunSlot slot = Slot(next, definition.Id, false);
-        slot?.UnshownCardBacks.Clear();
+        var shown = new HashSet<int>(shownBacks ?? Enumerable.Empty<int>());
+        slot?.UnshownCardBacks.RemoveAll(back => shown.Contains(back));
         return 0;
     });
+
+    // Run rewards the mode paid that the client has not presented yet (#27), oldest first. The grant already happened with
+    // the run's end; a receipt that survives a reload (the game closed before its popup) is presented on the next launch.
+    internal IReadOnlyList<LocalRunRewardReceipt> UnshownRunRewards(RunDefinition definition) =>
+        (data.Runs?.FirstOrDefault(s => s.Definition == definition.Id)?.RunRewards ?? new List<LocalRunRewardReceipt>())
+            .Where(receipt => receipt != null && !receipt.Shown).Select(Copy).ToList();
+
+    // Presentation bookkeeping only: flipping Shown never grants or credits anything again. Exactly the receipts this
+    // batch presented flip (a receipt added while a popup was up stays unshown for its own), and the history cap trims
+    // shown receipts, oldest first — never one still waiting for its popup.
+    internal void MarkRunRewardsShown(RunDefinition definition, IEnumerable<string> shownIds) => CommitChange(next =>
+    {
+        LocalRunSlot slot = Slot(next, definition.Id, false);
+        var shown = new HashSet<string>(shownIds ?? Enumerable.Empty<string>(), StringComparer.Ordinal);
+        foreach (var receipt in slot?.RunRewards ?? new List<LocalRunRewardReceipt>())
+            if (receipt != null && shown.Contains(receipt.Id)) receipt.Shown = true;
+        TrimRunRewardReceipts(slot);
+        return 0;
+    });
+
+    // #27: what a finished run paid, in the same commit as the run's own end. The table row is the run's bosses defeated,
+    // the profile's grind tier of the day scales gold and dust (DraftRules' Arena convention), and the packs come from the
+    // standard reward pack selection (the same missing-copy weighting as a great-win or Arena pack, drawn from the receipt
+    // id and the run's seed). The receipt stores the paid amounts, so neither a retuned table nor a later pace change can
+    // rewrite it; a boss-less run pays nothing and stores nothing (start-and-retire cannot farm the mode).
+    private static void PayRunReward(LocalProfileData next, LocalRunSlot slot, RunState state, RunDefinition definition)
+    {
+        if (state.BossesDefeated <= 0) return;
+        RunRewardTable table = RunRewardTable.Rewards();
+        table.Pay(state.BossesDefeated, out int gold, out int dust, out int packs);
+        GrindTier tier = GrindTiers.Find(next.GrindTier);
+        string id = Guid.NewGuid().ToString("D");
+        var receipt = new LocalRunRewardReceipt {
+            Id = id, Definition = definition.Id, Class = state.Class, Status = state.Status.ToString(),
+            BossesDefeated = state.BossesDefeated, TableVersion = table.Version, GrindTier = tier.Id,
+            Gold = tier.Gold(gold), Dust = tier.Dust(dust),
+            PackTypes = Enumerable.Repeat(RewardPackSet(next, new LocalMatchRecord { Id = id, Seed = unchecked((int)state.Seed) }), packs).ToList() };
+        next.GoldBalance = checked(next.GoldBalance + receipt.Gold);
+        next.DustBalance = checked(next.DustBalance + receipt.Dust);
+        foreach (string pack in receipt.PackTypes) AddPacks(next, pack, 1);
+        slot.RunRewards.Add(receipt);
+        TrimRunRewardReceipts(slot);
+    }
+
+    // The history cap (Arena audit receipts: enough to present and audit, never an unbounded save) trims oldest-first and
+    // only receipts the client has presented: an unshown one waits for its popup even past the cap (a save may hold the cap
+    // of shown receipts plus the cap again waiting), and the trim runs again as receipts are marked shown. Unshown ones can
+    // still pile up past the cap itself (runs ended without their popup ever showing); at twice the cap the save would no
+    // longer load (ValidateRuns refuses it), so the oldest never-presented one is trimmed there too — its gold, dust and
+    // packs were credited with the run's end, so only its audit record is dropped, never a grant.
+    private static void TrimRunRewardReceipts(LocalRunSlot slot)
+    {
+        var receipts = slot?.RunRewards;
+        if (receipts == null) return;
+        for (int index = 0; index < receipts.Count && receipts.Count > MaximumRunRewardReceipts; index++)
+            if (receipts[index].Shown) { receipts.RemoveAt(index); index--; }
+        for (int index = 0; index < receipts.Count && receipts.Count > 2 * MaximumRunRewardReceipts; index++)
+            if (!receipts[index].Shown) { receipts.RemoveAt(index); index--; }
+    }
 
     internal IReadOnlyList<LocalRunFlag> RunClientFlags(RunDefinition definition) =>
         (data.Runs?.FirstOrDefault(s => s.Definition == definition.Id)?.ClientFlags ?? new List<LocalRunFlag>())
@@ -118,7 +182,7 @@ public sealed partial class LocalProfile
         return 0;
     });
 
-    private RunState ChangeRun(RunEngine engine, Action<RunState> change) => CommitChange(next =>
+    private RunState ChangeRun(RunEngine engine, Action<RunState> change, bool payEndReward = false) => CommitChange(next =>
     {
         LocalRunSlot slot = Slot(next, engine.Definition.Id, false);
         if (slot?.FightId != null) throw new InvalidOperationException("A run fight is under way.");
@@ -126,6 +190,7 @@ public sealed partial class LocalProfile
         if (state == null) throw new InvalidOperationException("No run of " + engine.Definition.Id + ".");
         change(state);
         slot.Run = ToRecord(state);
+        if (payEndReward && state.Status != RunStatus.Active) PayRunReward(next, slot, state, engine.Definition);
         return state;
     });
 
@@ -146,7 +211,14 @@ public sealed partial class LocalProfile
     {
         if (run.DefinitionVersion != definition.Version || definition.ClassStart(run.Class) == null) return null;
         if (run.BossesFought.Concat(run.Defeated).Concat(new[] { run.NextBoss, run.LostTo }).Any(id => id != null && definition.Boss(id) == null)) return null;
-        try { return ToState(definition.Id, run); }
+        try
+        {
+            RunState state = ToState(definition.Id, run);
+            // An Active run that already defeated every boss of the mode cannot exist (the engine ends the run as Won on
+            // the last boss): a corrupted save like that is not continued, so it cannot be retired for a full-clear payout.
+            if (state.Status == RunStatus.Active && state.BossesDefeated >= definition.Rounds.Count) return null;
+            return state;
+        }
         catch (ArgumentException) { return null; }
     }
 

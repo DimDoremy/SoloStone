@@ -167,9 +167,13 @@ internal static class NativeRunModes
         Notice("The fight could not start. Select Play to try again.");
     }
 
-    private static void Notice(string text) => DialogManager.Get()?.ShowPopup(new AlertPopup.PopupInfo {
-        m_id = "solostone.run.notice", m_headerText = "Dungeon Run", m_text = text, m_responseDisplay = AlertPopup.ResponseDisplay.OK
-    });
+    private static void Notice(string text, Action dismissed = null)
+    {
+        var info = new AlertPopup.PopupInfo {
+            m_id = "solostone.run.notice", m_headerText = "Dungeon Run", m_text = text, m_responseDisplay = AlertPopup.ResponseDisplay.OK };
+        if (dismissed != null) info.m_responseCallback = (response, data) => dismissed();
+        DialogManager.Get()?.ShowPopup(info);
+    }
 
     // The adventure screen is showing a shipped run mode.
     private static bool InRunMode => Enabled && SceneMgr.IsInitialized() && SceneMgr.Get().GetMode() == SceneMgr.Mode.ADVENTURE
@@ -329,7 +333,7 @@ internal static class NativeRunModes
     // NativeUIProbe.Update: once the fight's game scene is gone, the fight no longer owns anything.
     internal static void Update()
     {
-        PresentWaitingCardBacks();
+        PresentWaitingRunRewards();
         if (phase == FightPhase.Ended && SceneMgr.IsInitialized() && SceneMgr.Get().GetMode() != SceneMgr.Mode.GAMEPLAY && !SceneMgr.Get().IsTransitioning())
         {
             Trace("fight " + fightId + " left its game scene for " + SceneMgr.Get().GetMode());
@@ -373,49 +377,156 @@ internal static class NativeRunModes
         // From the hub the scene opens on its chooser; back from a fight it already shows the run mode's screen.
         if (config.CurrentSubScene != Assets.AdventureData.Adventuresubscene.DUNGEON_CRAWL) config.ChangeSubSceneToSelectedAdventure();
         Trace("subscene -> " + config.CurrentSubScene);
-        // A card back still unshown (the game closed before) shows now, unless a run-end sequence is about to show it.
+        // A card back or run reward still unshown (the game closed before) shows now, unless a run-end sequence is about
+        // to show it. A retired run has no run-end sequence (the client skips its end screen for one and never writes
+        // RunEndSeen), so it queues here like an already-seen run.
         RunState run = LocalLadder.Profile?.RunOf(Current);
-        if (run == null || run.Status == RunStatus.Active || run.RunEndSeen) QueueCardBacks(Current);
+        if (run == null || run.Status == RunStatus.Active || run.Status == RunStatus.Retired || run.RunEndSeen) QueueRunRewards(Current);
     }
 
     // ---- Rewards ----
-    // A card back the mode granted (Dungeon Run: Candle King) shows in the client's own reward display; the grant itself was
-    // committed with the fight's result (LocalProfile.ResolveRunFight). It waits until the adventure screen is settled and
-    // the run-end banner ("Dungeon cleared with ...") is closed. Dismissed, it counts as shown.
-    private static bool presentingCardBacks;
-    private static RunDefinition cardBacksWaiting;
+    // A run's end-of-run rewards (#27: gold, dust, packs) and the mode's card backs (Dungeon Run: Candle King) show in the
+    // client's own reward display; the grants themselves were committed with the run's end (LocalProfileRuns). They wait
+    // until the adventure screen is settled and the run-end banner ("Dungeon cleared with ...") is closed, then show
+    // together in one batch: the currencies and packs first, the card backs behind them, so neither can overlap or drop
+    // the other. Dismissed, they count as shown — and only then: closing the game with the popup up re-presents the same
+    // receipts next launch, never re-granting them.
+    private static bool presentingRewards;
+    // Bumped by every batch: a dismissal callback only clears presentingRewards while its batch is still the newest one, so
+    // a late callback from a batch the watchdog already stood down cannot end a newer batch's presentation.
+    private static int presentationToken;
+    private static RunDefinition rewardsWaiting;
+    // The batch under the client's display (LoadAndDisplayRewards), waiting for its callback: what it holds, since when,
+    // and what a fallback notice would say. Exactly these receipts and backs are acknowledged when it ends.
+    private static RunDefinition presentingDefinition;
+    private static List<string> presentingReceiptIds = new List<string>();
+    private static List<int> presentingBackIds = new List<int>();
+    private static string presentingSummary;
+    private static float presentingSince;
+    private const float PresentationTimeoutSeconds = 60f;
 
-    private static void QueueCardBacks(RunDefinition definition)
+    private static void QueueRunRewards(RunDefinition definition)
     {
-        if (definition != null) cardBacksWaiting = definition;
+        if (definition != null) rewardsWaiting = definition;
     }
 
-    private static void PresentWaitingCardBacks()
+    private static void PresentWaitingRunRewards()
     {
-        if (cardBacksWaiting == null || presentingCardBacks || !SceneMgr.IsInitialized() || SceneMgr.Get().IsTransitioning()
+        // Watchdog (NativeRewardUI's presentation fallback, bounded like its load timeout): the client's
+        // LoadAndDisplayRewards owes a callback, and a silent failure (a prefab that never loads) must not leave
+        // presentingRewards held forever, stalling every later popup. It only ever fires on a load that stalled BEFORE
+        // showing: once the batch is on screen (the client's reward display, or any dialog or popup over it) the callback
+        // is waiting on the player, not a stall, so the clock restarts while it is visible and a display that closes
+        // without its callback still gets one full stall window. After the timeout the batch is acknowledged with a
+        // plain notice instead — the grants were already committed with the run's end, so the player is told what they
+        // got and nothing waits on a presentation that will never answer. A late real callback after it is harmless:
+        // acknowledging the same ids again credits nothing.
+        if (presentingRewards && RewardPresentationVisible()) presentingSince = UnityEngine.Time.realtimeSinceStartup;
+        if (presentingRewards && UnityEngine.Time.realtimeSinceStartup - presentingSince > PresentationTimeoutSeconds)
+        {
+            presentationToken++;
+            presentingRewards = false;
+            log?.LogWarning("RUNMODE run rewards not presented in " + (int)PresentationTimeoutSeconds + " s; falling back to a notice");
+            FallbackNotice(presentingDefinition, presentingReceiptIds, presentingBackIds, presentingSummary);
+        }
+        if (rewardsWaiting == null || presentingRewards || !SceneMgr.IsInitialized() || SceneMgr.Get().IsTransitioning()
             || SceneMgr.Get().GetMode() != SceneMgr.Mode.ADVENTURE || BannerManager.Get()?.IsShowing == true) return;
-        RunDefinition definition = cardBacksWaiting;
-        cardBacksWaiting = null;
+        RunDefinition definition = rewardsWaiting;
+        rewardsWaiting = null;
         LocalProfile profile = LocalLadder.Profile;
         if (profile == null) return;
+        var receipts = profile.UnshownRunRewards(definition);
         var backs = profile.UnshownRunCardBacks(definition).Where(id => GameDbf.CardBack?.GetRecord(id) != null).ToList();
-        if (backs.Count == 0) return;
-        presentingCardBacks = true;
-        Trace("card backs shown: " + string.Join(",", backs));
+        var receiptIds = receipts.Select(receipt => receipt.Id).ToList();
+        int gold = receipts.Sum(receipt => receipt.Gold), dust = receipts.Sum(receipt => receipt.Dust);
+        var items = new List<RewardData>();
+        if (gold > 0) items.Add(new GoldRewardData(gold));
+        if (dust > 0) items.Add(new ArcaneDustRewardData(dust));
+        foreach (var packs in receipts.SelectMany(receipt => receipt.PackTypes).GroupBy(type => type, StringComparer.Ordinal))
+            items.Add(new BoosterPackRewardData(BoosterId(packs.Key), packs.Count()));
+        items.AddRange(backs.Select(id => (RewardData)new CardBackRewardData(id)));
+        if (items.Count == 0)
+        {
+            // Nothing this client can display (pack art and card back records all missing): keep the receipts' own
+            // bookkeeping moving so they are not retried forever, but never clear backs that were not shown.
+            if (receipts.Count > 0) try { profile.MarkRunRewardsShown(definition, receiptIds); }
+                catch (Exception error) { log?.LogError("RUNMODE run rewards not marked shown: " + error.Message); }
+            return;
+        }
+        presentingRewards = true;
+        presentingSince = UnityEngine.Time.realtimeSinceStartup;
+        presentingDefinition = definition;
+        presentingReceiptIds = receiptIds;
+        presentingBackIds = backs;
+        presentingSummary = Summary(gold, dust, receipts.Sum(receipt => receipt.PackTypes.Count), backs);
+        Trace("run rewards shown: gold=" + gold + " dust=" + dust + " backs=" + string.Join(",", backs));
+        int token = ++presentationToken;
         try
         {
-            RewardUtils.LoadAndDisplayRewards(backs.Select(id => (RewardData)new CardBackRewardData(id)).ToList(), () => {
-                presentingCardBacks = false;
-                try { profile.MarkRunCardBacksShown(definition); Trace("card backs dismissed"); }
-                catch (Exception error) { log?.LogError("RUNMODE card backs not marked shown: " + error.Message); }
+            RewardUtils.LoadAndDisplayRewards(items, () => {
+                // Only the newest batch clears the flag (the token): a late callback from one the watchdog stood down
+                // must not end a newer batch's presentation while its popup is still up.
+                if (token == presentationToken) presentingRewards = false;
+                Trace("run rewards dismissed");
+                // The batch's own lists, not the fields: a late callback after a newer batch began acknowledges only
+                // what it presented.
+                RunPresented(definition, receiptIds, backs);
             });
         }
         catch (Exception error)
         {
-            presentingCardBacks = false;
-            log?.LogError("RUNMODE card backs not shown: " + error);
+            log?.LogError("RUNMODE run rewards not shown: " + error);
+            presentationToken++;
+            presentingRewards = false;
+            FallbackNotice(definition, receiptIds, backs, presentingSummary);
         }
     }
+
+    // A finished presentation — the display's own callback, or the dismissal of the notice a stalled or failed one fell
+    // back to — acknowledges exactly the receipts and card backs of its batch: one added while a popup was up (another run
+    // ended) stays unshown for its own presentation. Presentation bookkeeping only; nothing is granted again.
+    private static void RunPresented(RunDefinition definition, List<string> receiptIds, List<int> backs)
+    {
+        LocalProfile profile = LocalLadder.Profile;
+        if (definition == null || profile == null) return;
+        try
+        {
+            if (receiptIds != null && receiptIds.Count > 0) profile.MarkRunRewardsShown(definition, receiptIds);
+            if (backs != null && backs.Count > 0) profile.MarkRunCardBacksShown(definition, backs);
+        }
+        catch (Exception error) { log?.LogError("RUNMODE run rewards not marked shown: " + error.Message); }
+    }
+
+    // The fallback for a batch the client's display never showed (a load that stalled, or one that threw): a plain notice
+    // says what the run already credited, and the batch counts as shown only when the player closes it — until then it is
+    // still owed, exactly like a popup still on screen. If even the notice cannot show, the receipts stay unshown and are
+    // re-presented the next time the scene settles.
+    private static void FallbackNotice(RunDefinition definition, List<string> receiptIds, List<int> backs, string summary) =>
+        Notice("The run's rewards were already added to your profile: " + summary + ".",
+            () => RunPresented(definition, receiptIds, backs));
+
+    // Whether the batch is on screen right now: the client's reward display itself, or any dialog or popup over it (the
+    // same openness the readiness checks in NativeUIProbe read).
+    private static bool RewardPresentationVisible() =>
+        RewardBoxesDisplay.Get() != null
+        || DialogManager.Get()?.ShowingDialog() == true
+        || PopupDisplayManager.Get()?.IsShowing == true;
+
+    // What the fallback notice says the batch credited.
+    private static string Summary(int gold, int dust, int packs, List<int> backs)
+    {
+        var parts = new List<string>();
+        if (gold > 0) parts.Add(gold + " Gold");
+        if (dust > 0) parts.Add(dust + " Arcane Dust");
+        if (packs > 0) parts.Add(packs + (packs == 1 ? " card pack" : " card packs"));
+        if (backs.Count > 0) parts.Add(backs.Count == 1 ? "card back " + backs[0] : "card backs " + string.Join(",", backs));
+        return parts.Count == 0 ? "nothing" : string.Join(", ", parts);
+    }
+
+    // A pack type's native booster id with the same safety as the match reward boxes (LocalRewardSafety): a booster whose
+    // art this client cannot show falls back to the Classic booster rather than breaking the reward display.
+    private static int BoosterId(string packType) => LocalRewardSafety.BoosterId(LocalEconomy.RollRewardVersion, packType,
+        FairPackRules.NativeBoosterId, NativeRewardUI.BoosterActorAvailable);
 
     // ---- Save data ----
     // The save keys a shipped run mode owns (Dungeon Run: server 24, client 42).
@@ -487,11 +598,17 @@ internal static class NativeRunModes
                 break;
             case RunWriteKind.RunEndSeen:
                 if (run != null && run.Status != RunStatus.Active && !run.RunEndSeen) profile.MarkRunEndSeen(engine);
-                // The client writes this at the end of its run-end sequence (the banner may still be up; the card back waits).
-                QueueCardBacks(definition);
+                // The client writes this at the end of its run-end sequence (the banner may still be up; the rewards wait).
+                QueueRunRewards(definition);
                 break;
             case RunWriteKind.Retire:
-                if (run != null && run.Status == RunStatus.Active) profile.RetireRun(engine);
+                // The client skips its run-end screen for a retired run and never writes RunEndSeen, so the reward cannot
+                // wait on that marker: it queues the moment the retire itself is saved.
+                if (run != null && run.Status == RunStatus.Active)
+                {
+                    profile.RetireRun(engine);
+                    QueueRunRewards(definition);
+                }
                 break;
         }
     }

@@ -10,9 +10,13 @@
     <Compile Include="../../plugin/StableSeed.cs" Link="StableSeed.cs" />
     <Compile Include="../../plugin/Npc/EncounterSpec.cs" Link="EncounterSpec.cs" />
     <Compile Include="../../plugin/Npc/World/NpcWorldJson.cs" Link="NpcWorldJson.cs" />
+    <!-- GrindTiers (with LadderRules' LadderPace): the reward table's payout check scales its rows by the real paces. -->
+    <Compile Include="../../plugin/GrindTiers.cs" Link="GrindTiers.cs" />
+    <Compile Include="../../plugin/LadderRules.cs" Link="LadderRules.cs" />
     <Compile Include="../shared/MiniJSON.cs" Link="MiniJSON.cs" />
     <ProjectReference Include="../../engine/SabberStoneCore/SabberStoneCore.csproj" />
     <None Include="fixtures/*.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../data/runs/*.json" LinkBase="data/runs" CopyToOutputDirectory="PreserveNewest" />
+    <EmbeddedResource Include="../../data/runs/rewards-v1.json" LogicalName="SoloStone.RunRewards.rewards-v1.json" />
   </ItemGroup>
 </Project>
