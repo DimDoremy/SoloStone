@@ -31,7 +31,8 @@ public sealed class EncounterSpec
 
     // The client's mission (scenario) id: the client then runs that mission's own game entity (Dungeon Run: 2663, the boss's
     // portrait, voice lines and music). Board: the board the mission is played on; 0 keeps the player's cosmetic.
-    public int MissionId, BoardId;
+    // NpcCardBack: the boss's card back id (Dungeon Run: 119 Candle King); 0 keeps the default.
+    public int MissionId, BoardId, NpcCardBack;
 
     public bool ReplacesPlayerDeck => PlayerDeck != null && PlayerDeck.Count > 0;
     public bool ReplacesNpcDeck => NpcDeck != null && (NpcDeck.Count > 0 || NpcHasNoDeck);

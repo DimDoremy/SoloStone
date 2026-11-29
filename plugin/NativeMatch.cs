@@ -6186,7 +6186,9 @@ public sealed class NativeMatch
                     // game account (GenericDungeonMissionEntity.GetOpposingHeroCardID), as retail AI opponents have.
                     GameAccountId = new NativeBnetId { Hi = 0,
                         Lo = player.PlayerId == BotPlayerId && activeEncounter != null && activeEncounter.IsMission ? 0UL : (ulong)(index + 1) },
-                    CardBack = player.PlayerId == HumanPlayerId && cosmeticCardBack.HasValue ? cosmeticCardBack.Value : npcPresentation?.CardBack(player.PlayerId, player.CardBack) ?? player.CardBack,
+                    CardBack = player.PlayerId == HumanPlayerId && cosmeticCardBack.HasValue ? cosmeticCardBack.Value
+                        : player.PlayerId == BotPlayerId && activeEncounter != null && activeEncounter.NpcCardBack > 0 ? activeEncounter.NpcCardBack
+                        : npcPresentation?.CardBack(player.PlayerId, player.CardBack) ?? player.CardBack,
                     Entity = entity
                 };
             }).ToList()

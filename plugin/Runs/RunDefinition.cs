@@ -11,7 +11,7 @@ public enum RunRewardKind { Loot, PassiveTreasure, ActiveTreasure }
 public sealed class RunClientIds
 {
     // The client's own ids for the adventure: its Dungeon Crawl display reads the run from the server save key.
-    public int Adventure, Mode, Scenario, Wing, ServerKey, ClientKey, Board;
+    public int Adventure, Mode, Scenario, Wing, ServerKey, ClientKey, Board, BossCardBack;
 }
 
 public sealed class RunRound
@@ -125,6 +125,7 @@ public sealed class RunDefinition
             ServerKey = Positive(NpcWorldJson.Integer(client, "serverKey"), "client.serverKey"),
             ClientKey = Positive(NpcWorldJson.Integer(client, "clientKey"), "client.clientKey"),
             Board = Positive(NpcWorldJson.Integer(client, "board"), "client.board"),
+            BossCardBack = NonNegative(client.ContainsKey("bossCardBack") ? NpcWorldJson.Integer(client, "bossCardBack") : 0, "client.bossCardBack"),
         };
         var health = NpcWorldJson.Object(root.TryGetValue("playerHealth", out object healthValue) ? healthValue : null);
         definition.BaseHealth = Positive(NpcWorldJson.Integer(health, "base"), "playerHealth.base");

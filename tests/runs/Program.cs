@@ -64,6 +64,7 @@ internal static class Program
         {
             RunDefinition definition = RunDefinition.Parse(File.ReadAllText(file));
             Check(Path.GetFileName(file) == definition.Id + "-v" + definition.Version + ".json", file + ": file name is <id>-v<version>.json");
+            if (definition.Id == "loot") Check(definition.Client.BossCardBack == 119, "loot: bosses use the Candle King card back (119)");
 
             var ids = definition.Classes.SelectMany(c => c.Deck)
                 .Concat(definition.Bosses.SelectMany(b => b.AllCards()))

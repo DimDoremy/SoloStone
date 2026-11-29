@@ -4,7 +4,7 @@
   "version": 1,
   "name": "Dungeon Run",
   "source": "https://hearthstone.wiki.gg/wiki/Dungeon_Run",
-  "client": { "adventure": 414, "mode": 5, "scenario": 2663, "wing": 1644, "serverKey": 24, "clientKey": 42, "board": 61 },
+  "client": { "adventure": 414, "mode": 5, "scenario": 2663, "wing": 1644, "serverKey": 24, "clientKey": 42, "board": 61, "bossCardBack": 119 },
   "playerHealth": { "base": 15, "perWin": 5 },
   "fight": { "playerFirst": true, "bossCoin": false },
   "rounds": [

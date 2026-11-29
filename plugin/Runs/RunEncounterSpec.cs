@@ -20,5 +20,6 @@ public static class RunEncounterSpec
         FirstPlayer = definition.PlayerFirst ? 1 : (int?)null,
         MissionId = definition.Client.Scenario,
         BoardId = definition.Client.Board,
+        NpcCardBack = definition.Client.BossCardBack,
     };
 }
