@@ -130,7 +130,7 @@ compiled hooks against your client. That needs `references/bepinex/BepInEx.dll` 
 | `progression-standard-batches` | The Standard test loaners and batch manifests against the client's card export (about 14,000 checks). `client` tier: it needs `data/carddb/<build>/cards.json.gz` and `set-overrides.json`, built from your client and never committed, and is skipped without them. It needs no client library |
 | `shop` | The native shop: catalogue, purchases, deck tiles and art maths |
 | `native-match-logic` | The native match checks that need no client: the opponent turn runner, presentation and memory, rematch, the quest bot, 36 showcase games, fair-view privacy, coin-flip control, debug scenario lane paths and files, the match event log budget, NPC pet seats and the controller admission invariant. Slices: `--npc-runner-only`, `--npc-presentation-only`, `--rematch-only`, `--quests-only`, `--showcase-only`, `--npc-pets-only`, `--coin-flip-only`, `--debug-scenario-only`, `--fair-view-only`, `--match-event-log-only`, `--controller-admission-only`, `--hero-replacement-only`; any other argument fails |
-| `native-bindings-logic` | Plugin logic that needs no client: the crafting, matchmaking, rank, home, strings and status-routine hooks (built from extracts of the plugin sources), and the plugin source-text pins (achievement toast, reward UI and format lock code must contain, or must not contain, given text) |
+| `native-bindings-logic` | Plugin logic that needs no client: the crafting, matchmaking, rank, home, strings and status-routine hooks (built from extracts of the plugin sources), and the plugin source-text pins (achievement toast, reward UI, format lock and Dungeon Run screen code must contain, or must not contain, given text) |
 | `fx-harmony` | The effect patches applied by the real Harmony library under Mono. Needs `mono` |
 | `fire-fx-scene` | The fire effect scene helper |
 | `test-control` | Board trace request validation and per-frame sampling with stand-in game objects: both sides, slots/tags/positions, replacement, frame windows, errors and response bounds. Needs no client |
@@ -152,7 +152,7 @@ These suites compile or load your client's libraries. Run one with `python3 test
 
 | Suite | What it covers |
 |---|---|
-| `native-bindings` | The plugin's bindings: every client method it patches exists in your client libraries, the built plugin's references, and the pack hook IL. Its client-free checks are in `native-bindings-logic` |
+| `native-bindings` | The plugin's bindings: every client method it patches exists in your client libraries, the built plugin's references, the pack hook IL, and the Dungeon Run screen (its client contracts, and its own intermediate code: how the scene reaches the run screen, when Back answers, that Retire saves first). Its client-free checks are in `native-bindings-logic` |
 | `native-match` | The native match: plugin match logic on recorded games, and the recipe editor of the built plugin. Its checks that need no client run in `native-match-logic` |
 | `transport-invariants` | Engine-to-client transport: invariants over recorded and random games. It is the longest suite (about 50 minutes on a fast Mac) |
 
@@ -250,7 +250,7 @@ These need no R7 case, because the client loses nothing there:
 | Opponent AI (`plugin/Npc/`, `plugin/Bot*.cs`, `plugin/LocalBot.cs`) | `ai`, `ai-audit`, `ai-golden`, `ai-golden-audit`, `npc-world`, `npc-world-distribution`, `native-match-logic`, `engine-proof` |
 | Other plugin code `engine-proof` and `standard-native` compile (`plugin/Local*.cs`, `NativeUIProjection.cs`, `StandardProofNative.cs`) | `engine-proof`, `standard-native`, and your own judgement for the rest |
 | Opponent decks, skills or personalities (`data/npc/`) | `npc-world`, `ai-golden`, `native-match-logic` |
-| Run modes (`plugin/Runs/`, `data/runs/`, `plugin/LocalProfileRuns.cs`) | `runs`, `progression` |
+| Run modes (`plugin/Runs/`, `data/runs/`, `plugin/LocalProfileRuns.cs`) | `runs`, `progression`. For the mode's screen in the client (`plugin/NativeRunModes.cs`) also `native-bindings-logic`, and with a client `native-bindings` |
 | Shop, recipes or card mastery (`data/shop/`, `data/progression/`, `plugin/LocalShop.cs`) | `cards`, `recipes`, `shop`, `recipe-picker`, `progression` |
 | The profile, rewards or economy (`plugin/Local*.cs`) | `progression`, `progression-extended`, `shop`, `ladder`, `ladder-extended`, `native-match-logic`, `native-bindings-logic` |
 | Native screens (`plugin/Native*.cs`, `plugin/Deck*.cs`) | `projection`, `deck-ui`, `shop`, `fx-harmony` |

@@ -179,6 +179,9 @@ internal static class LocalLadder
         if (screen == "Starting" || screen == "Playing" || profile.Pending != null) return;
         try
         {
+            // A run fight marker the save refused to roll back would refuse this start ("A run fight is under way") until a
+            // relaunch: it is rolled back first, as soon as the save takes it.
+            NativeRunModes.FlushFailedStart();
             // Every check that can refuse runs first: Begin commits Pending only for a match that is ready to stage.
             if (rematch && casual) throw new InvalidOperationException("Rematch unavailable: " + LocalRematch.CasualRefusal);
             if (arena && (rematch || casual || personal)) throw new InvalidOperationException("Arena has no rematch, Casual or saved-deck start.");

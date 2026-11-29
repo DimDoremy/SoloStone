@@ -312,7 +312,23 @@ var hooks = new[] {
     ("Hearthstone.Progression.JournalTrayDisplay", "HandleTabSelected", "NativeAchievements", "TabSelected"),
     ("Hearthstone.Progression.JournalButton", "HandleEvent", "NativeAchievements", "JournalButtonEvent"),
     ("Hearthstone.Progression.JournalButton", "ShowJournal", "NativeAchievements", "JournalButtonShow"),
-    ("Hearthstone.Progression.AchievementInspectionPopup", "UpdateAchievement", "NativeAchievements", "InspectionDetail")
+    ("Hearthstone.Progression.AchievementInspectionPopup", "UpdateAchievement", "NativeAchievements", "InspectionDetail"),
+    // Dungeon Run (plugin/NativeRunModes.cs): the run mode's screen, the hero picker's Play, and a fight's end screen. Every patch
+    // parameter is checked against its original below, a prefix's ref bool __result against the original's return type.
+    ("GameMgr", "FindGameWithHero", "NativeRunModes", "FindGameWithHero"),
+    ("AbsDeckPickerTrayDisplay", "OnPlayGameButtonReleased", "NativeRunModes", "PickerPlayReleased"),
+    ("EndGameScreen", "Show", "NativeRunModes", "EndScreenShowing"),
+    ("EndGameScreen", "Show", "NativeRunModes", "EndScreenShown"),
+    ("EndGameScreen", "ContinueEvents", "NativeRunModes", "EndScreenContinueEvents"),
+    ("EndGameScreen", "ContinueButtonPress_PrevMode", "NativeRunModes", "EndScreenContinue"),
+    ("EndGameScreen", "ContinueButtonPress_Common", "NativeRunModes", "EndScreenContinue"),
+    ("GameState", "HasPetEndgame", "NativeRunModes", "NoPetEndgame"),
+    ("AdventureConfig", "OnAdventureSceneAwake", "NativeRunModes", "AdventureSceneAwake"),
+    ("AdventureDungeonCrawlDisplay", "OnBackButtonPress", "NativeRunModes", "DisplayBack"),
+    ("AdventureDungeonCrawlDisplay", "OnNavigateBack", "NativeRunModes", "NavigateBack"),
+    ("AdventureDungeonCrawlDisplay", "OnRetirePopupResponse", "NativeRunModes", "RetireAnswered"),
+    ("RewardPopups", "ShowRewardsForAdventureUnlocks", "NativeRunModes", "AdventureUnlocks"),
+    ("AdventureDungeonCrawlDisplay", "OnRewardOptionSelected", "NativeRunModes", "RewardChosen")
 };
 var failures = new List<string>();
 // Creation portrait (#119): the plugin reads the texture of an AssetHandle<Texture> by reflection (its assembly is not referenced).
@@ -1514,6 +1530,72 @@ foreach (var contract in new[] {
         || !File.ReadAllText(Path.Combine(root, "plugin/ClientBridge.cs")).Contains("NativeTurnBannerHold.Initialize(harmony, logger)"))
         failures.Add("NativeTurnBannerHold is not registered");
 }
+// Dungeon Run (plugin/NativeRunModes.cs): every client member the run mode's screen, its fights and its save data stand on.
+foreach (var contract in new[] {
+    // The scene's way onto the run screen, and the stack the client reads when a fight starts (IL checks below).
+    ("AdventureConfig", "ResetSubScene", Array.Empty<string>(), "Void"),
+    ("AdventureConfig", "ResetSubScene", new[] { "Adventuresubscene" }, "Void"),
+    ("AdventureConfig", "ChangeSubScene", new[] { "Adventuresubscene", "Boolean" }, "Void"),
+    ("AdventureConfig", "RemoveSubSceneIfOnTopOfStack", new[] { "Adventuresubscene" }, "Void"),
+    ("AdventureConfig", "ChangeSubSceneToSelectedAdventure", Array.Empty<string>(), "Void"),
+    ("AdventureConfig", "SetSelectedAdventureMode", new[] { "AdventureDbId", "AdventureModeDbId" }, "Void"),
+    ("AdventureConfig", "GetSelectedAdventure", Array.Empty<string>(), "AdventureDbId"),
+    ("AdventureConfig", "GetSelectedMode", Array.Empty<string>(), "AdventureModeDbId"),
+    ("AdventureConfig", "get_CurrentSubScene", Array.Empty<string>(), "Adventuresubscene"),
+    ("AdventureDungeonCrawlDisplay", "Get", Array.Empty<string>(), "AdventureDungeonCrawlDisplay"),
+    ("AdventureDungeonCrawlDisplay", "EnablePlayButton", Array.Empty<string>(), "Void"),
+    ("AdventureDungeonCrawlPlayMat", "GetPlayMatState", Array.Empty<string>(), "PlayMatState"),
+    ("GameSaveDataManager", "SaveSubkey", new[] { "SubkeySaveRequest", "OnSaveDataResponseDelegate" }, "Boolean"),
+    ("GameSaveDataManager", "ApplyGameSaveDataUpdate", new[] { "GameSaveDataUpdate" }, "Void"),
+    ("BasePhoneDeckTray", "OnCardCountUpdated", new[] { "Int32", "Int32" }, "Void"),
+    ("CollectionDeck", "GetMaxCardCount", Array.Empty<string>(), "Int32"),
+    ("DialogManager", "ShowPopup", new[] { "PopupInfo" }, "Void")
+}) try { MethodSignature(gameMetadata, contract.Item1, contract.Item2, contract.Item3, contract.Item4, signatures); }
+catch (Exception) { failures.Add("Dungeon Run: client contract changed: " + contract.Item1 + "." + contract.Item2); }
+foreach (var (owner, field, type) in new[] {
+    ("AdventureDungeonCrawlDisplay", "m_playMat", "AdventureDungeonCrawlPlayMat"),
+    ("AdventureDungeonCrawlDisplay", "m_dungeonCrawlDeckTray", "AdventureDungeonCrawlDeckTray"),
+    ("AdventureDungeonCrawlDeckTray", "m_deck", "CollectionDeck")
+}) try { if (Field(gameMetadata, owner, field).DecodeSignature(signatures, (object)null) != type) failures.Add("Dungeon Run: field type changed: " + owner + "." + field); }
+catch (Exception) { failures.Add("Dungeon Run: field missing: " + owner + "." + field); }
+// The client's retired flag is the subkey the run projection reads (RunSaveData.IsRunRetired).
+try { if (TryEnumValue(gameMetadata, "GameSaveKeySubkeyId", "DUNGEON_CRAWL_IS_RUN_RETIRED") != 662) failures.Add("Dungeon Run: the client's retired flag moved from subkey 662 (RunSaveData.IsRunRetired)"); }
+catch (Exception error) { failures.Add("Dungeon Run: the client's retired flag is missing: " + error.Message); }
+// What the built plugin does with them, in its own intermediate code.
+try
+{
+    List<string> Body(MethodDefinition method) => IlCalls.Calls(plugin.GetMethodBody(method.RelativeVirtualAddress).GetILBytes(), pluginMetadata).ToList();
+    int At(List<string> calls, string call) => calls.FindIndex(one => one == call);
+    // A scene reset straight onto the run screen (ResetSubScene with a subscene) empties the client's subscene back stack, and the
+    // client reads that stack's top without a count when the game starts: the fight of a resumed run would never start. The
+    // scene takes the client's own step from its chooser instead: the parameterless ResetSubScene, then ChangeSubScene.
+    MemberReferenceSignature(pluginMetadata, "AdventureConfig", "ResetSubScene", Array.Empty<string>(), "Void", signatures);
+    MemberReferenceSignature(pluginMetadata, "AdventureConfig", "ChangeSubScene", new[] { "Adventuresubscene", "Boolean" }, "Void", signatures);
+    var awake = Body(Method(pluginMetadata, "NativeRunModes", "AdventureSceneAwake"));
+    int reset = At(awake, "AdventureConfig.ResetSubScene"), change = At(awake, "AdventureConfig.ChangeSubScene");
+    if (reset < 0 || change < reset)
+        failures.Add("Dungeon Run: the adventure scene is not moved onto the run screen by ResetSubScene() then ChangeSubScene (an empty subscene back stack stops a resumed run's fight from starting)");
+    // Back answers only on the run screen that is showing, and not while its play mat changes over.
+    var back = Body(Method(pluginMetadata, "NativeRunModes", "NavigateBack"));
+    int showing = At(back, "AdventureConfig.get_CurrentSubScene"), mat = At(back, "AdventureDungeonCrawlPlayMat.GetPlayMatState");
+    int leave = At(back, "NativeModesMenu.Open");
+    if (!back.Contains("AdventureDungeonCrawlDisplay.Get") || showing < 0 || mat < showing || leave < mat)
+        failures.Add("Dungeon Run: the navigation Back handler must ask for the run screen and its play mat's state before it leaves for the Modes screen");
+    // Retire saves first: the screen is left only in the save's answer, so a refused save keeps it.
+    MemberReferenceSignature(pluginMetadata, "GameSaveDataManager", "SaveSubkey", new[] { "SubkeySaveRequest", "OnSaveDataResponseDelegate" }, "Boolean", signatures);
+    var retire = Body(Method(pluginMetadata, "NativeRunModes", "RetireAnswered"));
+    if (!retire.Contains("GameSaveDataManager.SaveSubkey") || retire.Contains("NativeModesMenu.Open"))
+        failures.Add("Dungeon Run: Retire must save before it leaves the screen (a refused save leaves Retire to be chosen again)");
+    // A run fight marker the save refused to roll back refuses every match start: each start and each scene change rolls it back first.
+    if (!Body(MethodSignature(pluginMetadata, "LocalLadder", "StartSelected", new[] { "String", "LocalDeck", "Boolean", "Boolean", "Boolean", "Boolean", "Boolean" }, "Void", signatures))
+            .Contains("NativeRunModes.FlushFailedStart")
+        || !Body(Method(pluginMetadata, "NativeUIProbe", "Navigate")).Contains("NativeRunModes.FlushFailedStart"))
+        failures.Add("Dungeon Run: every match start and every scene change must roll back a refused run fight marker first (FlushFailedStart)");
+    var saves = Body(Method(pluginMetadata, "NativeUIProbe", "SavePreferences"));
+    if (!saves.Contains("NativeRunModes.TryWrite") || saves.Contains("NativeRunModes.Write"))
+        failures.Add("Dungeon Run: a run write the save refuses is answered as a failed save (TryWrite); it must not block the native UI");
+}
+catch (Exception error) { failures.Add("Dungeon Run: the plugin's run mode glue changed: " + error.Message); }
 PackHookIlChecks.Run(root, (ok, message) => { if (!ok) failures.Add(message); });
 if (failures.Count != 0) throw new Exception(string.Join("\n", failures));
 Console.WriteLine("PASS native pack, deck, reward, crafting and onboarding hooks, scoped login sites, card audit APIs and reconcile contract against pinned metadata");

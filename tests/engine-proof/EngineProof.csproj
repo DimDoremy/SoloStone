@@ -93,5 +93,7 @@
     <Compile Include="../../plugin/arena/ArenaRun.cs" />
     <Compile Include="../../plugin/arena/ArenaService.cs" />
     <EmbeddedResource Include="../../data/arena/arena-rules-v1.json" LogicalName="SoloStone.Arena.arena-rules-v1.json" />
+    <!-- RunBossPilot's shipped skill tiers, for a boss met without an opponent world (DungeonRunBossAiProof.ShippedSkill). -->
+    <EmbeddedResource Include="../../data/npc/skills-v1.json" LogicalName="SoloStone.Npc.skills-v1.json" />
   </ItemGroup>
 </Project>

@@ -1619,6 +1619,9 @@ internal static partial class NativeUIProbe
                 if (SceneMgr.Get().GetMode() == SceneMgr.Mode.HUB) return;
                 mode = SceneMgr.Mode.HUB;
             }
+            // Every screen left for another is a chance to roll back a run fight marker the save refused (FlushFailedStart):
+            // left on, it refuses every match start.
+            NativeRunModes.FlushFailedStart();
             if (mode == SceneMgr.Mode.PACKOPENING)
             {
                 if (Profile.PackRevealPending) RememberPendingReceipt();
@@ -2141,7 +2144,9 @@ internal static partial class NativeUIProbe
             {
                 if (NativeRunModes.OwnsKey(request.Key))
                 {
-                    NativeRunModes.Write(request);
+                    // A run write the save refuses (a busy file, a fight still marked) is answered as a failed save: the screen
+                    // stays and the client can write it again. It is no gap in what is served here, so it does not block the UI.
+                    if (!NativeRunModes.TryWrite(request)) { valid = false; continue; }
                     SaveLocal(request);
                     NativeRunModes.Serve(request.Key, GameSaveDataManager.Get().ApplyGameSaveDataUpdate);
                     continue;

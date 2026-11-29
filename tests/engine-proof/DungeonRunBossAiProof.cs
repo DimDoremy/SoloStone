@@ -335,17 +335,30 @@ internal static class DungeonRunBossAiProof
         }
     }
 
+    // Without an opponent world (its boot failed) a boss keeps its round and difficulty skill: RunBossPilot then scales from
+    // the shipped tiers (embedded here as in the plugin) exactly as from the world's own catalog.
+    private static void ShippedSkill()
+    {
+        var encounter = new EncounterSpec { NpcHero = "LOOTA_BOSS_45h", NpcDeck = new[] { "CS2_182" }, PlayerBossesDefeated = 7 };
+        var world = RunBossPilot.Create(encounter, 5, "medium", ReadSkills(), out var worldProfile);
+        var shipped = RunBossPilot.Create(encounter, 5, "medium", null, out var shippedProfile);
+        Check(world is SkilledPilot && shipped is SkilledPilot && worldProfile.Budget.PlanNodes == shippedProfile.Budget.PlanNodes,
+            "without an opponent world the boss keeps its round and difficulty skill");
+    }
+
     // The proof run: the special bosses, a few games each.
     [GroupProof("dungeon-run-boss-ai")]
     internal static void Run()
     {
         WaxRager();
+        ShippedSkill();
         var special = new[] { "tad", "george-and-karl", "treasure-vault", "a-f-kay", "whompwhisker", "mushhuckster-max", "king-togwaggle" };
         var tallies = Sweep(3, special);
         foreach (var pair in tallies)
         {
             Check(pair.Value.Failures.Count == 0, pair.Key + ": " + string.Join(" | ", pair.Value.Failures.Take(3)));
             Check(pair.Value.PowerUses > 0, pair.Key + ": the boss uses its Hero Power");
+            Check(pair.Value.Fallbacks == 0, pair.Key + ": the boss AI never falls back to the plain search");
         }
         Check(tallies["mushhuckster-max"].Notes.ContainsKey("potion played"), "Mushhuckster Max plays his potions");
         Check(tallies["george-and-karl"].Notes.ContainsKey("partner came in"), "George and Karl: the partner comes in");

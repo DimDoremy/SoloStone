@@ -28,6 +28,7 @@ C	Assembly-CSharp	DbfLocValue	.ctor	System.Void()
 C	Assembly-CSharp	DeckHelper+DelCompleteCallback	.ctor	System.Void(System.Object,System.IntPtr)
 C	Assembly-CSharp	DialogBase+HideCallback	.ctor	System.Void(System.Object,System.IntPtr)
 C	Assembly-CSharp	DialogManager+DialogProcessCallback	.ctor	System.Void(System.Object,System.IntPtr)
+C	Assembly-CSharp	GameSaveDataManager+OnSaveDataResponseDelegate	.ctor	System.Void(System.Object,System.IntPtr)
 C	Assembly-CSharp	GameSaveDataManager+SubkeySaveRequest	.ctor	System.Void(GameSaveKeyId,GameSaveKeySubkeyId,System.Int64[])
 C	Assembly-CSharp	GoldRewardData	.ctor	System.Void(System.Int64)
 C	Assembly-CSharp	Hearthstone.DataModels.AchievementCategoryDataModel	.ctor	System.Void()
@@ -198,6 +199,7 @@ F	Assembly-CSharp	AdjustBuyingAmount	m_decrementClickable	*
 F	Assembly-CSharp	AdjustBuyingAmount	m_incrementClickable	*
 F	Assembly-CSharp	AdventureDungeonCrawlDeckTray	m_deck	*
 F	Assembly-CSharp	AdventureDungeonCrawlDisplay	m_dungeonCrawlDeckTray	AdventureDungeonCrawlDeckTray
+F	Assembly-CSharp	AdventureDungeonCrawlDisplay	m_playMat	AdventureDungeonCrawlPlayMat
 F	Assembly-CSharp	AlertPopup	m_alertText	*
 F	Assembly-CSharp	AlertPopup	m_body	NineSliceElement
 F	Assembly-CSharp	AlertPopup	m_buttonContainer	MultiSliceElement
@@ -793,15 +795,24 @@ M	Assembly-CSharp	Actor	IsShown	System.Boolean()
 M	Assembly-CSharp	Actor	SetPortraitMaterial	System.Void(UnityEngine.Material,System.Int32)
 M	Assembly-CSharp	Actor	SetPortraitTexture	System.Void(UnityEngine.Texture)
 M	Assembly-CSharp	AdjustBuyingAmount	RefreshQuantity	()
+M	Assembly-CSharp	AdventureConfig	ChangeSubScene	System.Void(Assets.AdventureData+Adventuresubscene,System.Boolean)
 M	Assembly-CSharp	AdventureConfig	ChangeSubSceneToSelectedAdventure	System.Void()
 M	Assembly-CSharp	AdventureConfig	Get	AdventureConfig()
 M	Assembly-CSharp	AdventureConfig	GetSelectedAdventure	AdventureDbId()
 M	Assembly-CSharp	AdventureConfig	GetSelectedMode	AdventureModeDbId()
 M	Assembly-CSharp	AdventureConfig	OnAdventureSceneAwake	*
+M	Assembly-CSharp	AdventureConfig	ResetSubScene	System.Void()
 M	Assembly-CSharp	AdventureConfig	SetSelectedAdventureMode	System.Void(AdventureDbId,AdventureModeDbId)
 M	Assembly-CSharp	AdventureConfig	get_CurrentSubScene	Assets.AdventureData+Adventuresubscene()
+M	Assembly-CSharp	AdventureDungeonCrawlDisplay	EnablePlayButton	System.Void()
+M	Assembly-CSharp	AdventureDungeonCrawlDisplay	Get	AdventureDungeonCrawlDisplay()
+M	Assembly-CSharp	AdventureDungeonCrawlDisplay	HandleRetireSuccessOrFail	*
 M	Assembly-CSharp	AdventureDungeonCrawlDisplay	OnBackButtonPress	*
+M	Assembly-CSharp	AdventureDungeonCrawlDisplay	OnNavigateBack	*
+M	Assembly-CSharp	AdventureDungeonCrawlDisplay	OnNavigateBack	System.Boolean()
+M	Assembly-CSharp	AdventureDungeonCrawlDisplay	OnRetirePopupResponse	*
 M	Assembly-CSharp	AdventureDungeonCrawlDisplay	OnRewardOptionSelected	*
+M	Assembly-CSharp	AdventureDungeonCrawlPlayMat	GetPlayMatState	AdventureDungeonCrawlPlayMat+PlayMatState()
 M	Assembly-CSharp	AlertPopup	ButtonPress	*
 M	Assembly-CSharp	AlertPopup	GetInfo	AlertPopup+PopupInfo()
 M	Assembly-CSharp	AlertPopup	Hide	*
@@ -1327,6 +1338,7 @@ M	Assembly-CSharp	EndGameScreen	Awake	*
 M	Assembly-CSharp	EndGameScreen	ContinueButtonPress_Common	*
 M	Assembly-CSharp	EndGameScreen	ContinueButtonPress_PrevMode	*
 M	Assembly-CSharp	EndGameScreen	ContinueEvents	*
+M	Assembly-CSharp	EndGameScreen	ContinueEvents	System.Boolean()
 M	Assembly-CSharp	EndGameScreen	Get	EndGameScreen()
 M	Assembly-CSharp	EndGameScreen	HideTwoScoop	()
 M	Assembly-CSharp	EndGameScreen	IsPlayingBlockingAnim	System.Boolean()
@@ -1447,6 +1459,7 @@ M	Assembly-CSharp	GameSaveDataManager	Get	*
 M	Assembly-CSharp	GameSaveDataManager	Get	GameSaveDataManager()
 M	Assembly-CSharp	GameSaveDataManager	IsDataReady	System.Boolean(GameSaveKeyId)
 M	Assembly-CSharp	GameSaveDataManager	Request	*
+M	Assembly-CSharp	GameSaveDataManager	SaveSubkey	System.Boolean(GameSaveDataManager+SubkeySaveRequest,GameSaveDataManager+OnSaveDataResponseDelegate)
 M	Assembly-CSharp	GameSaveDataManager	SaveSubkeyToLocalCache	*
 M	Assembly-CSharp	GameSaveDataManager	SaveSubkeys	*
 M	Assembly-CSharp	GameSaveDataManager+OnRequestDataResponseDelegate	Invoke	System.Void(System.Boolean)
@@ -1470,6 +1483,7 @@ M	Assembly-CSharp	GameState	GetOpposingSidePlayer	Player()
 M	Assembly-CSharp	GameState	GetOptionsPacket	Network+Options()
 M	Assembly-CSharp	GameState	GetPowerProcessor	PowerProcessor()
 M	Assembly-CSharp	GameState	GetResponseMode	GameState+ResponseMode()
+M	Assembly-CSharp	GameState	HasPetEndgame	*
 M	Assembly-CSharp	GameState	HasPetEndgame	System.Boolean()
 M	Assembly-CSharp	GameState	IsBlockingPowerProcessor	()
 M	Assembly-CSharp	GameState	IsBusy	System.Boolean()
@@ -3226,6 +3240,8 @@ T	Assembly-CSharp	AdventureDbId
 T	Assembly-CSharp	AdventureDeckDbfRecord		
 T	Assembly-CSharp	AdventureDungeonCrawlDeckTray		
 T	Assembly-CSharp	AdventureDungeonCrawlDisplay		
+T	Assembly-CSharp	AdventureDungeonCrawlPlayMat		
+T	Assembly-CSharp	AdventureDungeonCrawlPlayMat+PlayMatState		
 T	Assembly-CSharp	AdventureHeroPowerDbfRecord		
 T	Assembly-CSharp	AdventureLoadoutTreasuresDbfRecord		
 T	Assembly-CSharp	AdventureModeDbId		

@@ -54,6 +54,26 @@ internal static class RunProfileChecks
         }
         using (var profile = new LocalProfile(path))
         {
+            // The fight did not settle and the save refused the rollback too: the marker stays on, with it every ladder start is
+            // refused, and the run is as it was. The rollback made again (NativeRunModes.FlushFailedStart asks at every match
+            // start and scene change) clears it as soon as the save takes it.
+            profile.CommitFailure = step => { if (step == "write") throw new IOException("injected write failure"); };
+            bool refused = false;
+            try { profile.CancelRunFight(definition, fightId); }
+            catch (IOException) { refused = true; }
+            finally { profile.CommitFailure = null; }
+            Check(refused && profile.RunFightUnderway(definition) && Describe(profile.RunOf(definition)) == before, "a rollback the save refuses keeps the fight marker, and the run as it was");
+            Reject(() => profile.BeginLaunch("mage", "warrior", 5, _ => { }), "no ladder match starts while the refused marker is on");
+            profile.CancelRunFight(definition, fightId);
+            LocalMatchRecord ladder = profile.BeginLaunch("mage", "warrior", 5, _ => { });
+            Check(ladder != null && !profile.RunFightUnderway(definition), "the rollback made again clears the marker, and a ladder match starts");
+            profile.CancelUnstarted(ladder.Id);
+            // Stage a fresh fight so the reopen below exercises RecoverInterrupted() on a live marker.
+            fightId = profile.BeginRunFight(engine).Id;
+            Check(profile.RunFightUnderway(definition), "a fresh boss fight marker is staged for interruption recovery");
+        }
+        using (var profile = new LocalProfile(path))
+        {
             // The game closed mid-fight: recovery clears the marker and the same boss waits, with the same Health and deck.
             profile.RecoverInterrupted();
             Check(!profile.RunFightUnderway(definition) && Describe(profile.RunOf(definition)) == before, "an interrupted fight leaves the run as it was");

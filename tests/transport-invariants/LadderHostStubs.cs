@@ -32,6 +32,13 @@ internal static class NativeMatchmaking
     internal static bool Visible => false;
 }
 
+// Dungeon Run's screen glue (plugin/NativeRunModes.cs) needs the client. Its only part LocalLadder calls rolls back a run fight
+// marker whose save was refused; none is pending in transport.
+internal static class NativeRunModes
+{
+    internal static bool FlushFailedStart() => true;
+}
+
 internal sealed class LocalRewardSummary { internal string Body => ""; }
 internal static class LocalRewardPresentation
 {

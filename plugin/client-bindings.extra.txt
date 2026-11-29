@@ -369,6 +369,10 @@ site NativeOptionsPanels.Open | Method | (unknown type) # NativeRewardUI.LoadRaw
 # NativeProfileMenu.Header
 site NativeProfileMenu.Header | Property | (unknown type) # UberText.Text on ButtonListMenuDef.m_headerText (a compiled row); UberText is outside references/game; save-picker title text only
 
+# NativeRunModes.Install
+row M AdventureDungeonCrawlDisplay OnNavigateBack System.Boolean() # its prefix answers for it (ref bool __result), and the client's navigation drops a handler only when it answers true: the lookup by name alone pins no return type
+row M EndGameScreen ContinueEvents System.Boolean() # its prefix answers for it (ref bool __result): the lookup by name alone pins no return type
+
 # NativeResultsUI.BeforeAwake
 site NativeResultsUI.BeforeAwake | Property | (unknown type) # UberText.Text on EndGameScreen.m_continueText (UberText is outside references/game); the continue text is hidden anyway
 

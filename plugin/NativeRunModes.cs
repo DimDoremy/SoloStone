@@ -4,6 +4,7 @@ using System.Linq;
 using BepInEx.Logging;
 using HarmonyLib;
 using MiniJSON;
+using UnityEngine;
 
 // Run modes in the client's own adventure screen (Dungeon Run first: adventure 414, mode DUNGEON_CRAWL; plugin/Runs holds the
 // rules, RunCatalog the shipped definitions). It is an entry of the Modes screen (NativeModesMenu) while run modes are
@@ -54,11 +55,17 @@ internal static class NativeRunModes
         harmony.Patch(AccessTools.Method(typeof(GameMgr), "FindGameWithHero"), prefix: new HarmonyMethod(typeof(NativeRunModes), nameof(FindGameWithHero)));
         harmony.Patch(AccessTools.Method(typeof(AbsDeckPickerTrayDisplay), "OnPlayGameButtonReleased"),
             prefix: new HarmonyMethod(typeof(NativeRunModes), nameof(PickerPlayReleased)));
+        harmony.Patch(AccessTools.Method(typeof(EndGameScreen), "Show"), prefix: new HarmonyMethod(typeof(NativeRunModes), nameof(EndScreenShowing)),
+            postfix: new HarmonyMethod(typeof(NativeRunModes), nameof(EndScreenShown)));
+        // The screen's own continue handler calls ContinueEvents, and so does every reward it shows; both leave the game.
+        harmony.Patch(AccessTools.Method(typeof(EndGameScreen), "ContinueEvents"), prefix: new HarmonyMethod(typeof(NativeRunModes), nameof(EndScreenContinueEvents)));
         foreach (string handler in new[] { "ContinueButtonPress_PrevMode", "ContinueButtonPress_Common" })
             harmony.Patch(AccessTools.Method(typeof(EndGameScreen), handler), prefix: new HarmonyMethod(typeof(NativeRunModes), nameof(EndScreenContinue)));
-        harmony.Patch(AccessTools.Method(typeof(EndGameScreen), "Show"), postfix: new HarmonyMethod(typeof(NativeRunModes), nameof(EndScreenShown)));
+        harmony.Patch(AccessTools.Method(typeof(GameState), nameof(GameState.HasPetEndgame)), prefix: new HarmonyMethod(typeof(NativeRunModes), nameof(NoPetEndgame)));
         harmony.Patch(AccessTools.Method(typeof(AdventureConfig), "OnAdventureSceneAwake"), postfix: new HarmonyMethod(typeof(NativeRunModes), nameof(AdventureSceneAwake)));
         harmony.Patch(AccessTools.Method(typeof(AdventureDungeonCrawlDisplay), "OnBackButtonPress"), prefix: new HarmonyMethod(typeof(NativeRunModes), nameof(DisplayBack)));
+        harmony.Patch(AccessTools.Method(typeof(AdventureDungeonCrawlDisplay), "OnNavigateBack"), prefix: new HarmonyMethod(typeof(NativeRunModes), nameof(NavigateBack)));
+        harmony.Patch(AccessTools.Method(typeof(AdventureDungeonCrawlDisplay), "OnRetirePopupResponse"), prefix: new HarmonyMethod(typeof(NativeRunModes), nameof(RetireAnswered)));
         harmony.Patch(AccessTools.Method(typeof(RewardPopups), "ShowRewardsForAdventureUnlocks"), prefix: new HarmonyMethod(typeof(NativeRunModes), nameof(AdventureUnlocks)));
         harmony.Patch(AccessTools.Method(typeof(AdventureDungeonCrawlDisplay), "OnRewardOptionSelected"), postfix: new HarmonyMethod(typeof(NativeRunModes), nameof(RewardChosen)));
     }
@@ -70,6 +77,53 @@ internal static class NativeRunModes
         if (!InRunMode) return true;
         Trace("display back: modes");
         NativeModesMenu.Open();
+        return false;
+    }
+
+    // The client's own back (Escape, the controller's back button) goes through the client's navigation, whose handler here
+    // stepped back to the chooser on the subscene stack. On the run mode's screen it goes to the Modes screen instead, and
+    // answers true, as the client's handler does once it has gone back.
+    // Only there: the display is up, it is the adventure scene's current subscene, and its play mat is not changing over.
+    // Anywhere else the client's own handler runs as it is (with no display it answers false; on another subscene, Back is
+    // that subscene's own), and while the mat changes it keeps its veto: it answers false, and Back does nothing.
+    private static bool NavigateBack(ref bool __result)
+    {
+        if (!InRunMode || AdventureDungeonCrawlDisplay.Get() == null
+            || AdventureConfig.Get().CurrentSubScene != Assets.AdventureData.Adventuresubscene.DUNGEON_CRAWL) return true;
+        var playMat = AdventureDungeonCrawlDisplay.Get().m_playMat;
+        if (playMat != null && playMat.GetPlayMatState() == AdventureDungeonCrawlPlayMat.PlayMatState.TRANSITIONING_FROM_PREV_STATE) return true;
+        Trace("navigation back: modes");
+        NativeModesMenu.Open();
+        __result = true;
+        return false;
+    }
+
+    // The screen's Retire, confirmed. The client's own answer leaves the screen first (its Back) and saves after, so a save
+    // that is refused would leave the player on the Modes screen with the run still on. A run mode saves first, with the
+    // client's own request (answered by Write below), and leaves for the Modes screen only once it is in the save. Refused,
+    // the client's own handling shows its failure popup and brings the Retire button back: nothing moved, and Retire can be
+    // chosen again. Cancel stays the client's: the button returns.
+    private static readonly System.Reflection.MethodInfo RetireRefused = AccessTools.Method(typeof(AdventureDungeonCrawlDisplay), "HandleRetireSuccessOrFail");
+
+    private static bool RetireAnswered(AdventureDungeonCrawlDisplay __instance, AlertPopup.Response response)
+    {
+        if (!InRunMode || response == AlertPopup.Response.CANCEL) return true;
+        bool handled = false;
+        void Answered(bool saved)
+        {
+            if (handled) return;
+            handled = true;
+            try
+            {
+                if (saved) { Trace("retire saved: modes"); NativeModesMenu.Open(); }
+                // The client's answer to a refused save, unless the screen was left meanwhile.
+                else if (__instance != null) RetireRefused.Invoke(__instance, new object[] { false });
+            }
+            catch (Exception error) { log?.LogError("RUNMODE retire answer not handled: " + error.Message); }
+        }
+        // The client's own request. False from it: the save was not even taken (a request for the key is pending).
+        if (!GameSaveDataManager.Get().SaveSubkey(new GameSaveDataManager.SubkeySaveRequest((GameSaveKeyId)Shown.Client.ServerKey,
+                GameSaveKeySubkeyId.DUNGEON_CRAWL_IS_RUN_RETIRED, 1L), Answered)) Answered(false);
         return false;
     }
 
@@ -108,9 +162,29 @@ internal static class NativeRunModes
         catch (Exception error) { log?.LogWarning("RUNMODE deck tray count not updated: " + error.Message); }
     }
 
-    // After a run fight the client's victory or defeat screen waits on services that do not exist offline (achievements,
-    // rewards) and never registers its own continue or leaves the game scene. A click on it goes back to the run mode's
-    // adventure screen, which shows the run as it now stands.
+    // A run fight ends on the client's own victory or defeat screen: its banner, then "Click to continue". A click goes back to
+    // the run mode's adventure screen, which shows the run as it now stands.
+    // Before the screen shows anything, it waits for its rewards, achievements and cache to be ready. None of them load for a
+    // run fight (the result is already in the run and UpdateRewards is skipped), so they are marked ready here; without that
+    // the screen waited for good, and only the hitbox listener below answered a click. The player's pet does not frame the
+    // screen either: HasPetEndgame is what turns the end screen towards the pet, and a run fight pays no pet XP.
+    private static void EndScreenShowing(EndGameScreen __instance)
+    {
+        if (!OwnsMatch) return;
+        foreach (string ready in new[] { "m_netCacheReady", "m_achievesReady", "m_rewardsLoaded" })
+            AccessTools.Field(typeof(EndGameScreen), ready).SetValue(__instance, true);
+        foreach (string none in new[] { "m_shouldShowRankChange", "m_shouldShowRankedCardBackProgress", "m_shouldShowRewardXpGains" })
+            AccessTools.Field(typeof(EndGameScreen), none).SetValue(__instance, false);
+    }
+
+    private static bool NoPetEndgame(ref bool __result)
+    {
+        if (!OwnsMatch) return true;
+        __result = false;
+        return false;
+    }
+
+    // A way out even if the client's flow stalls before it registers its own continue handler.
     private static void EndScreenShown(EndGameScreen __instance)
     {
         if (!OwnsMatch || __instance?.m_hitbox == null) return;
@@ -121,12 +195,29 @@ internal static class NativeRunModes
         Trace("fight " + fightId + " end screen shown");
     }
 
+    private static bool EndScreenContinueEvents(ref bool __result)
+    {
+        if (!OwnsMatch) return true;
+        __result = false;
+        return EndScreenContinue();
+    }
+
+    // The client's continue chain shows what it has to show (the pet's XP among it) and ends by leaving for the client's own
+    // previous mode: a run fight answers every way into it here. The hitbox listener above and the screen's own handler both
+    // answer one click.
     private static bool EndScreenContinue()
     {
         if (!OwnsMatch) return true;
+        if (continued == Time.frameCount) return false;
+        continued = Time.frameCount;
         if (phase == FightPhase.Settling && !TrySettleFight())
         {
-            Notice("The fight result could not be saved. Select Continue again to retry.");
+            if (++saveRefusals < SaveAttempts) Notice("The fight result could not be saved. Select Continue again to retry.");
+            else
+            {
+                GiveUpFight();
+                Notice("The fight result could not be saved, so this fight does not count. Select Continue to go back.");
+            }
             return false;
         }
         if (phase == FightPhase.Ended && !leaving)
@@ -138,6 +229,11 @@ internal static class NativeRunModes
         return false;
     }
     private static bool leaving;
+    private static int continued = -1, saveRefusals;
+    // How often the end screen's continue may find the result unsaved before the fight is given up. The first refusals only
+    // ask to try again (a save file can be busy for a moment): a save that refuses the result every time would otherwise hold
+    // the player in the finished game for good.
+    private const int SaveAttempts = 3;
 
     // In a run mode's hero picker, Play skips the client's Battle.net login check (offline it opens a reconnect dialog and
     // stops) and does the rest of its own handler: lock the buttons and play.
@@ -160,10 +256,16 @@ internal static class NativeRunModes
         AccessTools.Method(typeof(AbsDeckPickerTrayDisplay), "SetHeroButtonsEnabled").Invoke(picker, new object[] { enabled });
     }
 
+    // Both screens Play was pressed on get their buttons back, as they do after the client's own failed game search. The hero
+    // picker's handler locked its buttons here. The Dungeon Crawl screen's Play (every round after the first) disables itself
+    // before it asks for the game and waits for the client's find-game event to enable it again; a start refused here raises
+    // no such event, so the screen's own re-enable is called for it (its HandleGameStartupFailure).
     private static void ReportStartFailure(Exception error)
     {
         log?.LogError("RUNMODE fight not started: " + error);
         if (pickerStarting != null) SetPickerEnabled(pickerStarting, true);
+        var display = AdventureDungeonCrawlDisplay.Get();
+        if (display != null) display.EnablePlayButton();
         Notice("The fight could not start. Select Play to try again.");
     }
 
@@ -171,20 +273,41 @@ internal static class NativeRunModes
         m_id = "solostone.run.notice", m_headerText = "Dungeon Run", m_text = text, m_responseDisplay = AlertPopup.ResponseDisplay.OK
     });
 
+    // The run mode the adventure scene has selected (Open and SceneLoaded select the first shipped one), or null.
+    private static RunDefinition Shown
+    {
+        get
+        {
+            var config = AdventureConfig.Get();
+            return config == null ? null : RunCatalog.All.FirstOrDefault(d => (int)config.GetSelectedAdventure() == d.Client.Adventure);
+        }
+    }
+
     // The adventure screen is showing a shipped run mode.
-    private static bool InRunMode => Enabled && SceneMgr.IsInitialized() && SceneMgr.Get().GetMode() == SceneMgr.Mode.ADVENTURE
-        && AdventureConfig.Get() != null && RunCatalog.All.Any(d => (int)AdventureConfig.Get().GetSelectedAdventure() == d.Client.Adventure);
+    private static bool InRunMode => Enabled && SceneMgr.IsInitialized() && SceneMgr.Get().GetMode() == SceneMgr.Mode.ADVENTURE && Shown != null;
 
     // ---- Boss fights ----
+    // Staged: the fight is under way. Settling: its game is over and its result is not in the run yet. Ended: nothing waits on
+    // the fight any more (its result is saved, or the fight is given up) until the player leaves its game scene.
     private enum FightPhase { None, Staged, Settling, Ended }
     private static FightPhase phase;
     private static string fightId;
     private static RunEngine fightEngine;
     private static NativeMatch fightMatch;
+    // The marker of a fight that did not settle, still on the save because its rollback was refused. Null once it is saved.
     private static (RunDefinition Definition, string Id)? failedStart;
 
     // A run fight owns the current match from staging until the player has left its game scene.
     internal static bool OwnsMatch => phase != FightPhase.None;
+
+    // Rolls back the marker of a fight that did not settle, as soon as the save takes it. On the save, that marker refuses
+    // every ladder, Arena and run start, as a fight still under way would, until a relaunch clears it: so every match start
+    // and every scene change asks here first. True when no marker waits.
+    internal static bool FlushFailedStart()
+    {
+        if (failedStart is { } failed && ClearMarker(failed.Definition, failed.Id)) failedStart = null;
+        return failedStart == null;
+    }
 
     // Every collectible card of a class, one id per name (a reprint shares its original's name), for class-pool buckets.
     private static IEnumerable<string> ClassCards(string cardClass) =>
@@ -225,11 +348,8 @@ internal static class NativeRunModes
     {
         LocalProfile profile = LocalLadder.Profile ?? throw new InvalidOperationException("No save is loaded.");
         if (OwnsMatch) throw new InvalidOperationException("A run fight is already staged.");
-        if (failedStart is { } failed)
-        {
-            profile.CancelRunFight(failed.Definition, failed.Id);
-            failedStart = null;
-        }
+        // The marker of a fight that did not settle goes off the save before another is set on it.
+        if (!FlushFailedStart()) throw new InvalidOperationException("The last fight is still marked on the save.");
         RunEngine engine = EngineFor(definition);
         RunState run = profile.RunOf(definition);
         if (run == null || run.Status != RunStatus.Active)
@@ -267,14 +387,17 @@ internal static class NativeRunModes
             fightEngine = null;
             fightMatch = null;
             failedStart = (definition, fight.Id);
-            try
-            {
-                profile.CancelRunFight(definition, fight.Id);
-                failedStart = null;
-            }
-            catch (Exception cleanup) { log?.LogError("RUNMODE fight marker not cleared: " + cleanup.Message); }
+            FlushFailedStart();
             throw;
         }
+    }
+
+    // Rolls back the marker of a fight that will not settle. False when the save refused even that: the marker then stays
+    // noted (failedStart) until FlushFailedStart saves its rollback.
+    private static bool ClearMarker(RunDefinition definition, string id)
+    {
+        try { LocalLadder.Profile.CancelRunFight(definition, id); return true; }
+        catch (Exception error) { log?.LogError("RUNMODE fight marker not cleared: " + error.Message); return false; }
     }
 
     // The class hero of a hero skin's card (as a new deck maps it), or null for any other card.
@@ -294,6 +417,7 @@ internal static class NativeRunModes
     {
         if (phase != FightPhase.Staged || match == null || !ReferenceEquals(match, fightMatch) || match.Game?.State != SabberStoneCore.Enums.State.COMPLETE) return;
         phase = FightPhase.Settling;
+        saveRefusals = 0;
         TrySettleFight();
     }
 
@@ -326,15 +450,43 @@ internal static class NativeRunModes
         return true;
     }
 
-    // NativeUIProbe.Update: once the fight's game scene is gone, the fight no longer owns anything.
+    // The save refused the fight's result at every attempt. The player is not held in the finished game for it: the fight is
+    // given up. It counts for nothing and the same boss is fought again, as after a game that closed mid-fight; the run stands
+    // as it was, and only the fight's marker rolls back (as soon as the save takes that: FlushFailedStart).
+    private static void GiveUpFight()
+    {
+        Trace("fight " + fightId + " given up: its result was never saved");
+        phase = FightPhase.Ended;
+        failedStart = (fightEngine.Definition, fightId);
+        FlushFailedStart();
+        // As after a saved result: the ladder's screen state followed the staged fight.
+        LocalLadder.RewardPresentationComplete();
+    }
+
+    // The adventure scene's subscene, each time the client changes it. The change to the run mode's screen is asked for, not
+    // done: a line that logged it when it was asked for read as if the scene had stayed on the chooser.
+    private static Assets.AdventureData.Adventuresubscene? subsceneSeen;
+    private static void TraceSubscene()
+    {
+        var config = AdventureConfig.Get();
+        if (config == null || config.CurrentSubScene == subsceneSeen) return;
+        subsceneSeen = config.CurrentSubScene;
+        if (InRunMode) Trace("adventure subscene " + subsceneSeen);
+    }
+
+    // NativeUIProbe.Update: once the fight's game scene is gone, the fight no longer owns anything. A scene left while the
+    // result is still unsaved saves it one last time; a save that refuses it again does not keep the fight owned, and with it
+    // every navigation, for the rest of the session (the fight is given up).
     internal static void Update()
     {
         PresentWaitingCardBacks();
-        if (phase == FightPhase.Ended && SceneMgr.IsInitialized() && SceneMgr.Get().GetMode() != SceneMgr.Mode.GAMEPLAY && !SceneMgr.Get().IsTransitioning())
-        {
-            Trace("fight " + fightId + " left its game scene for " + SceneMgr.Get().GetMode());
-            phase = FightPhase.None; fightId = null; fightEngine = null; fightMatch = null; leaving = false;
-        }
+        TraceSubscene();
+        var scene = SceneMgr.IsInitialized() ? SceneMgr.Get() : null;
+        if (scene == null || scene.GetMode() == SceneMgr.Mode.GAMEPLAY || scene.IsTransitioning()) return;
+        if (phase == FightPhase.Settling && !TrySettleFight()) GiveUpFight();
+        if (phase != FightPhase.Ended) return;
+        Trace("fight " + fightId + " left its game scene for " + scene.GetMode());
+        phase = FightPhase.None; fightId = null; fightEngine = null; fightMatch = null; leaving = false;
     }
 
     internal static void Open()
@@ -351,16 +503,28 @@ internal static class NativeRunModes
     private static bool openPending;
 
     // The adventure scene, waking up, restores the last adventure from the options and falls back to Practice for one the
-    // account does not own; coming back from a run fight it then waits for Practice's save data forever. While a run mode
-    // is being opened, its own adventure is selected right after.
+    // account does not own; coming back from a run fight it then waits for Practice's save data forever. While a run mode is
+    // being opened, its own adventure is selected right after, and the scene starts on the run mode's own screen, without
+    // loading the chooser first.
+    // It gets there the way the client leaves its chooser for a mode's screen (ChangeSubScene), so the chooser lies under the
+    // run mode's screen on the subscene back stack, and that stack is never empty while the screen is up. The client's
+    // game-started handler reads the stack's top without counting (RemoveSubSceneIfOnTopOfStack: an empty stack throws) before
+    // it asks for the game. Resetting the scene straight onto the screen (ResetSubScene) empties the stack, and the fight of a
+    // resumed run, which starts from this screen with no hero picker in between, would never start.
+    // Left to the client, the first open of a session loads the adventure chooser (the subscene a new AdventureConfig starts
+    // on) and is moved on only once the chooser is up (SceneLoaded, below).
     private static void AdventureSceneAwake(AdventureConfig __instance)
     {
         if (!Enabled || !openPending || Current == null) return;
         __instance.SetSelectedAdventureMode((AdventureDbId)Current.Client.Adventure, (AdventureModeDbId)Current.Client.Mode);
+        __instance.ResetSubScene();
+        __instance.ChangeSubScene(Assets.AdventureData.Adventuresubscene.DUNGEON_CRAWL);
         Trace("adventure scene awake: selected " + Current.Id);
     }
 
-    // The adventure scene opens on its chooser; a run mode goes straight to its own screen (as the chooser's Choose would).
+    // A way into the adventure scene that did not go through Open (one of the client's own) opens on the chooser or on the
+    // subscene it was left on: the run mode's adventure is selected again and its screen asked for. The client changes over
+    // once the adventure's save data is answered; the change itself is traced as it happens (TraceSubscene).
     internal static void SceneLoaded()
     {
         if (!Enabled || Current == null) return;
@@ -370,9 +534,7 @@ internal static class NativeRunModes
         openPending = false;
         if (config.GetSelectedAdventure() != (AdventureDbId)Current.Client.Adventure || config.GetSelectedMode() != (AdventureModeDbId)Current.Client.Mode)
             config.SetSelectedAdventureMode((AdventureDbId)Current.Client.Adventure, (AdventureModeDbId)Current.Client.Mode);
-        // From the hub the scene opens on its chooser; back from a fight it already shows the run mode's screen.
         if (config.CurrentSubScene != Assets.AdventureData.Adventuresubscene.DUNGEON_CRAWL) config.ChangeSubSceneToSelectedAdventure();
-        Trace("subscene -> " + config.CurrentSubScene);
         // A card back still unshown (the game closed before) shows now, unless a run-end sequence is about to show it.
         RunState run = LocalLadder.Profile?.RunOf(Current);
         if (run == null || run.Status == RunStatus.Active || run.RunEndSeen) QueueCardBacks(Current);
@@ -459,7 +621,7 @@ internal static class NativeRunModes
     }
 
     // A value the client wrote to the run mode's keys: a choice, the run-end screen seen, or retire (server key) becomes a run
-    // operation; anything on the client key is kept for the next launch.
+    // operation; anything on the client key is kept for the next launch. Throws when the save refuses it.
     internal static void Write(GameSaveDataManager.SubkeySaveRequest request)
     {
         RunDefinition definition = DefinitionFor(request.Key);
@@ -473,6 +635,8 @@ internal static class NativeRunModes
         }
         RunWrite write = RunSaveData.Interpret((int)request.Subkey, values);
         Trace("write " + request.Subkey + "=" + string.Join(",", values) + " -> " + write.Kind + (write.Kind == RunWriteKind.ChooseLoot || write.Kind == RunWriteKind.ChooseTreasure ? " " + write.Index : ""));
+        // The marker of a fight that did not settle refuses every change of the run: it goes off first, once the save takes it.
+        FlushFailedStart();
         RunEngine engine = EngineFor(definition);
         RunState run = profile.RunOf(definition);
         switch (write.Kind)
@@ -494,6 +658,15 @@ internal static class NativeRunModes
                 if (run != null && run.Status == RunStatus.Active) profile.RetireRun(engine);
                 break;
         }
+    }
+
+    // Write for the client's save requests: false when the save refused the write (logged). The client is then told its save
+    // failed, as it is of a server's refusal: its screen stays as it was and it can write again. A busy save or a marker that
+    // is still on is no gap in what the plugin serves, so it does not block the native UI.
+    internal static bool TryWrite(GameSaveDataManager.SubkeySaveRequest request)
+    {
+        try { Write(request); return true; }
+        catch (Exception error) { log?.LogError("RUNMODE write " + request.Subkey + " not saved: " + error.Message); return false; }
     }
 
     internal static void Trace(string message) => log?.LogInfo("RUNMODE " + message);

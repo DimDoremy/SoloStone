@@ -1022,6 +1022,7 @@ internal static class ClientBridge
     private static bool SkipLocal() { return !staged; }
     private static bool SkipAccountPrompt() { return false; }
     private static bool AllowIdleThinkEmotes() { return OfflineProbe.IdleThinkEmotes.Value; }
+    // A run fight's own end screen loads no rewards either; NativeRunModes.EndScreenShowing marks it loaded for that.
     private static bool SkipLocalRewards(EndGameScreen __instance) => !NativeResultsUI.OwnsScreen(__instance) && !NativeRunModes.OwnsMatch;
     private static bool ShowLocalResult(EndGameScreen __instance)
     {
