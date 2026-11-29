@@ -40,10 +40,11 @@ public static class RunSaveData
         LootOptionA, LootOptionB, LootOptionC, TreasureOption, IsRunActive, BossLostTo, ChosenLoot, ChosenTreasure, NextBossHealth,
         HeroHealth, SeenRunComplete, ScenarioId, HeroCardDbId, IsRunRetired }.Concat(ClassWinSubkeys.Values.SelectMany(v => v));
 
-    // run: the stored run, or null before the first. dbf: a card's database id; classId: a class's TAG_CLASS value;
+    // run: the stored run, or null before the first. previewFirstBoss: the upcoming Round 1 boss to display on the pre-run
+    // screen when no active or unseen-ended run is shown. dbf: a card's database id; classId: a class's TAG_CLASS value;
     // health: a hero card's Health.
     public static IReadOnlyDictionary<int, long[]> Project(RunDefinition definition, RunState run, IEnumerable<RunClassWinCount> wins,
-        int playerHealth, Func<string, int> dbf, Func<string, int> classId, Func<string, int> health)
+        int playerHealth, Func<string, int> dbf, Func<string, int> classId, Func<string, int> health, string previewFirstBoss = null)
     {
         var values = Owned().ToDictionary(subkey => subkey, subkey => new long[0]);
         long[] Ids(IEnumerable<string> cards) => cards.Select(id => (long)dbf(id)).ToArray();
@@ -54,13 +55,23 @@ public static class RunSaveData
                 values[keys[0]] = new long[] { win.Bosses };
                 values[keys[1]] = new long[] { win.Runs };
             }
-        // An ended run shows once (the client's run-end sequence); after it was seen the display starts over, as with no run.
-        if (run != null && run.Status != RunStatus.Active && run.RunEndSeen) run = null;
+        // An ended run shows once (the client's run-end sequence); after it was seen — or after a retire, which has no
+        // run-end sequence — the display starts over, as with no run.
+        if (run != null && (run.Status == RunStatus.Retired || (run.Status != RunStatus.Active && run.RunEndSeen))) run = null;
         values[IsRunActive] = new long[] { run != null && run.Status == RunStatus.Active ? 1 : 0 };
-        values[IsRunRetired] = new long[] { run != null && run.Status == RunStatus.Retired ? 1 : 0 };
+        values[IsRunRetired] = new long[] { 0 };
         values[ChosenLoot] = new long[] { 0 };
         values[ChosenTreasure] = new long[] { 0 };
-        if (run == null) return values;
+        if (run == null)
+        {
+            if (previewFirstBoss != null)
+            {
+                RunBoss first = definition.Boss(previewFirstBoss);
+                values[NextBossFight] = new long[] { dbf(first.Hero) };
+                values[NextBossHealth] = new long[] { health(first.Hero) };
+            }
+            return values;
+        }
 
         values[DeckClass] = new long[] { classId(run.Class) };
         values[HeroCardDbId] = new long[] { dbf(run.Hero) };

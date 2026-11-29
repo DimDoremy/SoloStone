@@ -33,6 +33,14 @@ public sealed class RunEngine
         AllowIncomplete = allowIncomplete;
     }
 
+    // The Round 1 boss a new run with this seed will face (identical to Start(cls, hero, seed).NextBoss), so the run screen
+    // can preview the actual first opponent and its Health before the player picks a class.
+    public string PreviewFirstBoss(long seed)
+    {
+        if (!Admission.IsReady && !AllowIncomplete) throw new InvalidOperationException(Definition.Id + " is not ready: " + string.Join("; ", Admission.Problems()));
+        return PickBoss(new RunState { Definition = Definition.Id, DefinitionVersion = Definition.Version, Seed = seed });
+    }
+
     public RunState Start(string cls, string hero, long seed)
     {
         if (!Admission.IsReady && !AllowIncomplete) throw new InvalidOperationException(Definition.Id + " is not ready: " + string.Join("; ", Admission.Problems()));

@@ -344,6 +344,20 @@ internal static class NativeRunModes
         return false;
     }
 
+    // The seed reserved for the next new run of each mode, so the Round 1 boss previewed on the "Choose" screen is the exact
+    // opponent faced once a class is picked and Play is pressed.
+    private static readonly Dictionary<string, long> pendingSeeds = new Dictionary<string, long>(StringComparer.Ordinal);
+
+    private static long PendingSeed(RunDefinition definition)
+    {
+        if (!pendingSeeds.TryGetValue(definition.Id, out long seed))
+        {
+            seed = BitConverter.ToInt32(Guid.NewGuid().ToByteArray(), 0) & 0x7fffffff;
+            pendingSeeds[definition.Id] = seed;
+        }
+        return seed;
+    }
+
     private static void StartFight(RunDefinition definition, int heroCardDbId)
     {
         LocalProfile profile = LocalLadder.Profile ?? throw new InvalidOperationException("No save is loaded.");
@@ -360,7 +374,9 @@ internal static class NativeRunModes
                 ?? throw new ArgumentException("Unknown hero " + heroCardDbId);
             string cls = hero.Class.ToString();
             string baseHero = SabberStoneCore.Model.Cards.HeroCard(hero.Class).Id;
-            run = profile.StartRun(engine, cls, baseHero, Environment.TickCount & 0x7fffffff);
+            long seed = PendingSeed(definition);
+            run = profile.StartRun(engine, cls, baseHero, seed);
+            pendingSeeds.Remove(definition.Id);
             Trace("run started " + definition.Id + " class=" + cls + " hero=" + baseHero + " seed=" + run.Seed);
         }
         LocalRunFight fight = profile.BeginRunFight(engine);
@@ -604,12 +620,15 @@ internal static class NativeRunModes
         IEnumerable<KeyValuePair<int, long[]>> values;
         if ((int)key == definition.Client.ServerKey)
         {
+            RunEngine engine = EngineFor(definition);
             RunState run = profile.RunOf(definition);
-            int health = run == null ? 0 : EngineFor(definition).FightStartHealth(run);
+            bool idle = run == null || run.Status == RunStatus.Retired || (run.Status != RunStatus.Active && run.RunEndSeen);
+            string preview = idle ? engine.PreviewFirstBoss(PendingSeed(definition)) : null;
+            int health = run == null ? 0 : engine.FightStartHealth(run);
             var wins = profile.RunWins(definition).Select(w => new RunClassWinCount { Class = w.Class, Bosses = w.Bosses, Runs = w.Runs });
-            values = RunSaveData.Project(definition, run, wins, health, Dbf, ClassId, Health);
+            values = RunSaveData.Project(definition, run, wins, health, Dbf, ClassId, Health, preview);
             Trace("serve " + key + ": run=" + (run == null ? "none" : run.Status + " round " + run.Round + " next " + (run.NextBoss ?? "-")
-                + " offer " + (run.Offer?.Kind.ToString() ?? "-")));
+                + " offer " + (run.Offer?.Kind.ToString() ?? "-")) + (preview == null ? "" : " preview=" + preview));
         }
         else values = profile.RunClientFlags(definition).Select(f => new KeyValuePair<int, long[]>(f.Subkey, f.Values.ToArray()));
         apply(new PegasusShared.GameSaveDataUpdate { Tuple = new List<PegasusShared.GameSaveKey> { new PegasusShared.GameSaveKey { Id = (long)key } } });
