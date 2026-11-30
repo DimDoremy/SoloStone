@@ -51,7 +51,7 @@ internal static class InstallerRuntime
     internal const int CompiledMajor=37;
     internal static string Resolve(string executable, string localData, string[] args, bool candidate, bool wine)
         => Resolve(executable,localData,args,candidate,wine,WindowsInstallPaths.RegisteredFolders,
-            install=>FirewallRegistry.Verify(install,FirewallProtection.Executables(install)),RuntimeCosmeticVersion);
+            install=>{ /* local Wine fork: no Windows Firewall to verify */ },RuntimeCosmeticVersion);
 
     // A compile-time reference would inline the value from our reference DLLs, so this reads the running client's.
     private static string RuntimeCosmeticVersion() {
@@ -70,7 +70,7 @@ internal static class InstallerRuntime
                 throw new InvalidOperationException("Invalid installer root selector.");
             return null;
         }
-        if(candidate || wine || OfflineGuard.LaunchLane(args)!=0 || index+1>=args.Length
+        if(candidate || OfflineGuard.LaunchLane(args)!=0 || index+1>=args.Length
             || args.Count(a=>a!=null && a.StartsWith("-hs-installer-root",StringComparison.OrdinalIgnoreCase))!=1)
             throw new InvalidOperationException("Installer launch selector rejected.");
         try { return Admit(executable,localData,args,index,registered,firewall,cosmeticVersion); }

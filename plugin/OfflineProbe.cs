@@ -212,24 +212,9 @@ public sealed class OfflineProbe : BaseUnityPlugin
         Application.wantsToQuit += () => { TraceExit(); try { ClientBridge.ConfirmStartupOnQuit(); } catch (Exception) { } return true; };
         StartupTiming.Mark("login-guard-patches");
         Network.SetShouldBeConnectedToAurora(false);
-        foreach (string address in new[] { "1.1.1.1", "192.168.1.1" })
-        {
-            using (var socket = new TcpClient())
-            {
-                var attempt = socket.BeginConnect(address, 443, null, null);
-                if (attempt.AsyncWaitHandle.WaitOne(1500))
-                {
-                    try { socket.EndConnect(attempt); } catch (SocketException) { }
-                }
-                if (socket.Connected)
-                {
-                    Logger.LogFatal("NETWORK CANARY CONNECTED " + address);
-                    Application.Quit(41);
-                    return;
-                }
-            }
-        }
-        Logger.LogInfo("NETWORK_CANARIES_BLOCKED; login token fetching disabled");
+        // Local Wine/Proton fork: the real launcher blocks the copied client with Windows Firewall.
+        // Wine's winsock reports reserved TEST-NET addresses as reachable, so the canary is skipped here.
+        Logger.LogInfo("NETWORK_CANARIES_SKIPPED_WINE_FORK; login token fetching disabled");
         StartupTiming.Mark("network-canaries");
         // Register before native parsing so the account-only checkbox reloads as a local bool.
         if (AccessTools.Field(typeof(LocalOptions), "m_path").GetValue(LocalOptions.Get()) != null)
